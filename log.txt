@@ -1,0 +1,14 @@
+getpwuid_r did not find a match for uid 501
+Timestamp               Ty Process[PID:TID]
+2026-12-27 09:22:48.301 Df installcoordinationd[15128:c607] [com.apple.installcoordination:daemon] -[IXSCoordinatedAppInstall setInitialODRAssetPromises:]: <IXSCoordinatedAppInstall<0x106804240> [P=CoreSimulatorBridge (pid 14413)] identifier:[com.aistudio.deskracerlan.ios/Invalid/[system-defined]] uuid:EB34A242-066C-49BC-961F-499808181795 intent:IXCoordinatorIntentInitiating creator/appDRI:InstallCoordination Simple SPI importance:UserWaiting state:IXAppCoordinationStatePlaceholderPromiseNotSet promise-state:0a2I4> : Initial ODR Asset Promises set: (
+)
+2026-12-27 09:23:22.578 Df DeskRacer[16894:ce5c] (DeskRacerKit) DR I/DRPERF: gpu=Apple Software Renderer stencil=8
+2026-12-27 09:23:57.492 Df DeskRacer[17789:d71d] (DeskRacerKit) DR I/DRPERF: gpu=Apple Software Renderer stencil=8
+2026-12-27 09:24:46.947 Df DeskRacer[19106:e3b9] (DeskRacerKit) DR I/DRPERF: gpu=Apple Software Renderer stencil=8
+2026-12-27 09:25:54.740 Df DeskRacer[21533:faad] (DeskRacerKit) DR I/DRPERF: gpu=Apple Software Renderer stencil=8
+2026-12-27 09:26:13.925 Df DeskRacer[21533:faad] (DeskRacerKit) DR I/DRPERF: fps=0.1 worstMs=100.0
+2026-12-27 09:26:20.804 Df DeskRacer[21533:faad] (DeskRacerKit) DR I/DRPERF: fps=0.1 worstMs=100.0
+2026-12-27 09:26:25.828 Df DeskRacer[21533:faad] (DeskRacerKit) DR I/DRPERF: fps=0.2 worstMs=100.0
+2026-12-27 09:26:30.548 Df DeskRacer[21533:faad] (DeskRacerKit) DR I/DRPERF: fps=0.2 worstMs=100.0
+2026-12-27 09:26:33.246 Df DeskRacer[21533:faad] (DeskRacerKit) DR I/DRPERF: fps=0.4 worstMs=100.0
+2026-12-27 09:26:34.774 Df log[23349:0] [com.apple.log:] log run noninteractively, parent: 14379 (launchd_sim), args: 'log' 'show' '--style' 'compact' '--last' '4m' '--predicate' 'eventMessage CONTAINS "DR "'
