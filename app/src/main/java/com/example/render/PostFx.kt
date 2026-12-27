@@ -30,8 +30,8 @@ class PostFx {
     private val bloomT = ArrayList<Target>()
     val hasDepth: Boolean get() = wantDepth
 
-    private class Progs(tier: Int) {
-        private val d = "#version 300 es\n#define TIER $tier\n"
+    private class Progs(tier: Int, depth: Boolean) {
+        private val d = "#version 300 es\n#define TIER $tier\n" + (if (depth) "#define HAS_DEPTH 1\n" else "")
         val fog = Prog(d + FOG_FS); val fogBlur = Prog(d + FOG_BLUR_FS)
         val bright = Prog(d + BRIGHT_FS); val down = Prog(d + DOWN_FS); val up = Prog(d + UP_FS)
         val final = Prog(d + FINAL_FS); val finalBlur = Prog(d + "#define MOTION 1\n" + FINAL_FS)
@@ -39,10 +39,25 @@ class PostFx {
     }
     private val progs = HashMap<Int, Progs>()
     /** Compile a tier's shaders ahead of time, so switching presets mid-race doesn't hitch. */
-    fun warm(tier: Int) { progs.getOrPut(tier) { Progs(tier) } }
-    private val fogP get() = progs[tier]!!.fog; private val fogBlurP get() = progs[tier]!!.fogBlur
-    private val brightP get() = progs[tier]!!.bright; private val downP get() = progs[tier]!!.down; private val upP get() = progs[tier]!!.up
-    private val finalP get() = progs[tier]!!.final; private val finalBlurP get() = progs[tier]!!.finalBlur
+    fun warm(tier: Int) { val d = depthFor(tier); progs.getOrPut(key(tier, d)) { Progs(tier, d) } }
+    private fun key(tier: Int, depth: Boolean) = tier * 2 + (if (depth) 1 else 0)
+    private fun depthFor(tier: Int) = tier >= 2 && fallback < 1
+
+    /**
+     * Drivers differ in what they accept for multisample resolves. 0 = everything, 1 = no depth copy
+     * (fog and blur use the desk plane instead), 2 = also no MSAA target, 3 = draw straight to the
+     * screen. Raised by the checks below; never a black screen, at worst a plainer picture.
+     */
+    var fallback = 0; private set
+    private var framesSinceCreate = 0
+    private fun fallBack(why: String) {
+        fallback++
+        w = 0 // rebuild the targets on the next frame
+        Log.e("DRPERF", "post fallback -> $fallback: $why")
+    }
+    private val fogP get() = progs[key(tier, wantDepth)]!!.fog; private val fogBlurP get() = progs[key(tier, wantDepth)]!!.fogBlur
+    private val brightP get() = progs[key(tier, wantDepth)]!!.bright; private val downP get() = progs[key(tier, wantDepth)]!!.down; private val upP get() = progs[key(tier, wantDepth)]!!.up
+    private val finalP get() = progs[key(tier, wantDepth)]!!.final; private val finalBlurP get() = progs[key(tier, wantDepth)]!!.finalBlur
     var ok = false; private set
 
     class Prog(fs: String) {
@@ -64,27 +79,29 @@ class PostFx {
     fun onContext() {
         fbos.clear(); texs.clear(); rbs.clear(); bloomT.clear()
         scene = null; shadow = null; mirror = null; fogT = null; fogBlur = null; samples = -1; w = 0
-        ok = false; progs.clear()
+        ok = false; progs.clear(); fallback = 0
     }
 
     private fun compile(t: Int) {
-        val first = t !in progs
+        val k = key(t, depthFor(t))
+        val first = k !in progs
         warm(t)
-        ok = progs[t]!!.ok
+        ok = progs[k]!!.ok
         if (!ok && first) Log.e("DRPERF", "post shaders failed to compile; post effects off")
     }
 
     /** (Re)creates the targets when the surface size or the preset changes. Returns false if unusable. */
     fun ensure(width: Int, height: Int, msaa: Int, tier: Int): Boolean {
+        if (fallback >= 3) return false
         compile(tier)
         if (!ok) return false
-        val depth = tier >= 2
+        val depth = depthFor(tier)
         if (width == w && height == h && msaa == samples && tier == this.tier && depth == wantDepth) return true
         release()
-        w = width; h = height; this.tier = tier; wantDepth = depth
+        w = width; h = height; this.tier = tier; wantDepth = depth; framesSinceCreate = 0
         GLES20.glGetIntegerv(GLES30.GL_MAX_SAMPLES, one, 0)
         samples = msaa
-        val s = minOf(msaa, one[0])
+        val s = if (fallback >= 2) 0 else minOf(msaa, one[0])
         scene = target(w, h, depth = true, linear = true)
         if (s > 1) {
             msFbo = genFbo()
@@ -145,11 +162,34 @@ class PostFx {
         if (msFbo != 0) {
             GLES20.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, msFbo)
             GLES20.glBindFramebuffer(GLES30.GL_DRAW_FRAMEBUFFER, s.fbo)
-            GLES30.glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GLES20.GL_COLOR_BUFFER_BIT or (if (needDepth) GLES20.GL_DEPTH_BUFFER_BIT else 0), GLES20.GL_NEAREST)
+            // two copies, not one: if a driver rejects the depth copy the picture must survive
+            val check = framesSinceCreate < 3
+            if (check) while (GLES20.glGetError() != GLES20.GL_NO_ERROR) { /* clear */ }
+            GLES30.glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GLES20.GL_COLOR_BUFFER_BIT, GLES20.GL_NEAREST)
+            if (check) GLES20.glGetError().let { if (it != GLES20.GL_NO_ERROR) fallBackTo(2, "colour resolve error 0x${it.toString(16)}") }
+            if (needDepth) {
+                GLES30.glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GLES20.GL_DEPTH_BUFFER_BIT, GLES20.GL_NEAREST)
+                if (check) GLES20.glGetError().let { if (it != GLES20.GL_NO_ERROR) fallBackTo(1, "depth resolve error 0x${it.toString(16)}") }
+            }
             GLES30.glInvalidateFramebuffer(GLES30.GL_READ_FRAMEBUFFER, 2, intArrayOf(GLES20.GL_COLOR_ATTACHMENT0, GLES30.GL_DEPTH_STENCIL_ATTACHMENT), 0)
         } else if (!needDepth) {
             GLES30.glInvalidateFramebuffer(GLES20.GL_FRAMEBUFFER, 1, intArrayOf(GLES30.GL_DEPTH_STENCIL_ATTACHMENT), 0)
         }
+    }
+
+    private fun fallBackTo(level: Int, why: String) { if (fallback < level) { fallback = level - 1; fallBack(why) } }
+
+    private val probe = ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder())
+    /** A few pixels of the finished frame, twice after the targets are (re)built: all pure black means a driver ate it. */
+    private fun selfCheck() {
+        framesSinceCreate++
+        if (framesSinceCreate != 4 && framesSinceCreate != 30) return
+        for (i in 0 until 9) {
+            probe.position(0)
+            GLES20.glReadPixels(w * (1 + i % 3) / 4, h * (1 + i / 3) / 4, 1, 1, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, probe)
+            if (probe.get(0).toInt() or probe.get(1).toInt() or probe.get(2).toInt() != 0) return
+        }
+        fallBack("frame came out black")
     }
 
     /** What the composite needs to know about this frame. */
@@ -209,6 +249,8 @@ class PostFx {
             if (wantDepth) p.tex("uDepth", 3, s.depthTex)
         }
         tri()
+        selfCheck()
+        if (framesSinceCreate == 2) Log.i("DRPERF", "post ${w}x$h tier=$tier msaa=$samples depth=$wantDepth fallback=$fallback glError=0x${GLES20.glGetError().toString(16)}")
         GLES20.glDisableVertexAttribArray(0)
         GpuBuffer.unbind()
         // leave no render target bound as a texture: the next frame draws into them
@@ -272,11 +314,11 @@ void main() { vUv = aPos * 0.5 + 0.5; gl_Position = vec4(aPos, 0.0, 1.0); }
         private const val DEPTH_FN = """
 uniform mat4 uInvVp;
 uniform vec3 uCam;
-#if TIER >= 2
+#ifdef HAS_DEPTH
 uniform highp sampler2D uDepth;
 #endif
 vec3 worldAt(vec2 uv) {
-#if TIER >= 2
+#ifdef HAS_DEPTH
     vec4 p = uInvVp * vec4(uv * 2.0 - 1.0, textureLod(uDepth, uv, 0.0).r * 2.0 - 1.0, 1.0);
     return p.xyz / p.w;
 #else

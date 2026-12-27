@@ -285,7 +285,7 @@ void main() {
             albedo *= mix(1.0, mix(0.86, 0.58, clamp(roughness * 1.3, 0.0, 1.0)), damp);
             roughness = mix(roughness, roughness * 0.52, damp);
             roughness = mix(roughness, 0.05, wet);
-            norm = normalize(mix(norm, N, wet * 0.94));
+            norm = normalize(mix(norm, N, max(wet * 0.94, uGround.x > 1.5 ? 0.45 * damp : 0.0))); // a water film fills the tooth
         }
         roughness = clamp(roughness, 0.05, 1.0);
     } else {
