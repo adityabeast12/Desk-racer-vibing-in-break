@@ -109,11 +109,12 @@ fun SettingsScreen(
     onLaunchTestTrackLoop: () -> Unit = {},
     onFpsModeChanged: (Int) -> Unit = {},
     latestHudCoverage: HudCoverageMetrics? = null,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    initialTab: Int = 0
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var cat by remember { mutableIntStateOf(0) }
+    var cat by remember { mutableIntStateOf(initialTab) }
     var qaRunning by remember { mutableStateOf(false) }
     var qaResults by remember { mutableStateOf<List<TrackQaResult>?>(null) }
     var showCredits by remember { mutableStateOf(false) }

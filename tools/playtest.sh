@@ -23,6 +23,16 @@ for TRACK in ${PLAYTEST_TRACKS:-0}; do
   adb pull $DIR/. $OUT/cap_t$TRACK/ > /dev/null
   adb exec-out screencap -p > $OUT/t${TRACK}_hud.png
 done
+# every preset on Android's GL stack: Low, Medium, High, Ultra on the night track
+for Q in 1 3 4 5; do
+  adb shell am force-stop $PKG
+  adb shell am start -n $PKG/com.example.MainActivity --ez dr_autoplay true --ez dr_capture true --ei dr_track 7 --ei dr_quality $Q
+  for i in $(seq 1 100); do
+    sleep 5
+    if [ "$(adb shell "ls $DIR 2>/dev/null | wc -l" | tr -d '\r')" -ge 25 ]; then break; fi
+  done
+  adb pull $DIR/f0020.jpg $OUT/preset_$Q.jpg
+done
 # short real-time run (fps telemetry under software GL — absolute numbers are emulator-bound)
 adb shell am force-stop $PKG
 adb shell am start -n $PKG/com.example.MainActivity --ez dr_autoplay true --ei dr_track 0

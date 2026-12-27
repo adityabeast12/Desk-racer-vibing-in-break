@@ -579,8 +579,13 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private fun configureGraphics() {
         val r = gameRendererRef ?: return
         applyFxToggles()
+        val qa = intent?.getIntExtra("dr_quality", -1) ?: -1 // QA: pin a budget level for emulator captures
         val q = prefs.state.value.graphicsQuality
-        if (q == GraphicsQuality.AUTO) {
+        if (qa >= 0) {
+            r.governor = null
+            governorCapHz = 0f
+            r.applyFixedBudget(qa)
+        } else if (q == GraphicsQuality.AUTO) {
             val saved = prefs.state.value.autoGraphicsLevel
             val start = if (saved >= 0) saved else DeviceProfiler.startLevel(deviceTier)
             r.governor = PerfGovernor(start, DeviceProfiler.ceilingLevel(deviceTier))

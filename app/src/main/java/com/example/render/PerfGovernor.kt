@@ -54,8 +54,8 @@ data class RenderBudget(
 
         /** 0-1 Low, 2-3 Medium, 4 High, 5 Ultra. AUTO moves between them; the presets pin 1, 3, 4 and 5. */
         val LEVELS = listOf(
-            RenderBudget(0, 0.55f, 540, false, false, false, 0f, true, 150f, 110f, 30f, fx = Fx.AO or Fx.EMISSIVE, tier = 0),
-            RenderBudget(1, 0.68f, 640, false, false, true, 0f, true, 210f, 150f, 45f, fx = CHEAP, tier = 0),
+            RenderBudget(0, 0.55f, 540, false, false, false, 0f, true, 150f, 110f, 999f, fx = Fx.AO or Fx.EMISSIVE, tier = 0),
+            RenderBudget(1, 0.68f, 640, false, false, true, 0f, true, 210f, 150f, 999f, fx = CHEAP, tier = 0),
             RenderBudget(2, 0.80f, 760, true, true, true, 0.6f, false, 280f, 200f, 65f, fx = SURFACE, tier = 1, msaa = 2),
             RenderBudget(3, 0.90f, 900, true, true, true, 0.85f, false, 340f, 240f, 80f, fx = Fx.ALL, tier = 1, msaa = 2),
             RenderBudget(4, 1.00f, 1080, true, true, true, 1f, false, 380f, 260f, 90f, fx = Fx.ALL, tier = 2, msaa = 4),

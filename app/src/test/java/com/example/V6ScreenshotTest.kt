@@ -254,6 +254,14 @@ open class V6ScreenshotTest {
     }
 
     @Test
+    fun s20_settingsGraphics() = shot("20_settings_graphics", null) {
+        SettingsScreen(
+            settings = profile.copy(graphicsQuality = com.example.game.GraphicsQuality.ULTRA), onControlSchemeChanged = {}, onSensitivityChanged = {}, onAutoAccelerateChanged = {}, onSmartSteeringChanged = {},
+            onShowMinimapChanged = {}, onSoundChanged = {}, onHapticsChanged = {}, onGraphicsChanged = {}, onDifficultyChanged = {}, onBack = {}, initialTab = 2
+        )
+    }
+
+    @Test
     fun s12_shop() = shot("12_shop", null) {
         val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
         ShopScreen(profile = profile, prefs = Prefs(ctx), billingGateway = FakeBillingGateway(), adGateway = FakeAdGateway(), onBack = {})

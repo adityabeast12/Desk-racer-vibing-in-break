@@ -30,9 +30,19 @@ class PostFx {
     private val bloomT = ArrayList<Target>()
     val hasDepth: Boolean get() = wantDepth
 
-    private lateinit var fogP: Prog; private lateinit var fogBlurP: Prog
-    private lateinit var brightP: Prog; private lateinit var downP: Prog; private lateinit var upP: Prog
-    private lateinit var finalP: Prog; private lateinit var finalBlurP: Prog
+    private class Progs(tier: Int) {
+        private val d = "#version 300 es\n#define TIER $tier\n"
+        val fog = Prog(d + FOG_FS); val fogBlur = Prog(d + FOG_BLUR_FS)
+        val bright = Prog(d + BRIGHT_FS); val down = Prog(d + DOWN_FS); val up = Prog(d + UP_FS)
+        val final = Prog(d + FINAL_FS); val finalBlur = Prog(d + "#define MOTION 1\n" + FINAL_FS)
+        val ok = listOf(fog, fogBlur, bright, down, up, final, finalBlur).all { it.id != 0 }
+    }
+    private val progs = HashMap<Int, Progs>()
+    /** Compile a tier's shaders ahead of time, so switching presets mid-race doesn't hitch. */
+    fun warm(tier: Int) { progs.getOrPut(tier) { Progs(tier) } }
+    private val fogP get() = progs[tier]!!.fog; private val fogBlurP get() = progs[tier]!!.fogBlur
+    private val brightP get() = progs[tier]!!.bright; private val downP get() = progs[tier]!!.down; private val upP get() = progs[tier]!!.up
+    private val finalP get() = progs[tier]!!.final; private val finalBlurP get() = progs[tier]!!.finalBlur
     var ok = false; private set
 
     class Prog(fs: String) {
@@ -54,18 +64,14 @@ class PostFx {
     fun onContext() {
         fbos.clear(); texs.clear(); rbs.clear(); bloomT.clear()
         scene = null; shadow = null; mirror = null; fogT = null; fogBlur = null; samples = -1; w = 0
-        ok = false; compiledTier = -1
+        ok = false; progs.clear()
     }
 
-    private var compiledTier = -1
     private fun compile(t: Int) {
-        if (compiledTier == t) return
-        val d = "#version 300 es\n#define TIER $t\n"
-        fogP = Prog(d + FOG_FS); fogBlurP = Prog(d + FOG_BLUR_FS); brightP = Prog(d + BRIGHT_FS); downP = Prog(d + DOWN_FS); upP = Prog(d + UP_FS)
-        finalP = Prog(d + FINAL_FS); finalBlurP = Prog(d + "#define MOTION 1\n" + FINAL_FS)
-        compiledTier = t
-        ok = listOf(fogP, fogBlurP, brightP, downP, upP, finalP, finalBlurP).all { it.id != 0 }
-        if (!ok) Log.e("DRPERF", "post shaders failed to compile; post effects off")
+        val first = t !in progs
+        warm(t)
+        ok = progs[t]!!.ok
+        if (!ok && first) Log.e("DRPERF", "post shaders failed to compile; post effects off")
     }
 
     /** (Re)creates the targets when the surface size or the preset changes. Returns false if unusable. */

@@ -294,8 +294,13 @@ class GameRenderer(
         coreAssetsWarmed = true
         // compile this preset's shaders and the next cheaper set now, not mid-race
         if (es3) {
-            val m = activeFx() and Fx.LIT_BITS
-            for (t in setOf(budget.tier, (budget.tier - 1).coerceAtLeast(0))) litVariants.getOrPut(m or (t shl 16)) { LitProgram.compile(true, m, t) }
+            val b = budget
+            for (n in listOf(b, b.trimmed(1), RenderBudget.of(b.level - 1), RenderBudget.of(b.level + 1))) {
+                val m = n.fx and Fx.LIT_BITS
+                litVariants.getOrPut(m or (n.tier shl 16)) { LitProgram.compile(true, m, n.tier) }
+                if (n.tier >= 2) { val c = m and (Fx.EMISSIVE or Fx.AO); litVariants.getOrPut(c or (n.tier shl 16) or (1 shl 20)) { LitProgram.compile(true, c, n.tier, true) } }
+                if (n.fx and Fx.POST_BITS != 0) post.warm(n.tier)
+            }
         }
         for (body in KartBodyType.entries) {
             if (body.isDrm2) {
@@ -776,7 +781,7 @@ class GameRenderer(
                         x = placed.x, y = placed.y, z = placed.z,
                         yawDeg = yawDeg, pitchDeg = 0f, rollDeg = 0f,
                         scale = placed.scale,
-                        useLod = pass == PASS_MAIN && budget.tier == 0 && (distSq > budget.lodDist * budget.lodDist || qualityLevel <= 0)
+                        useLod = pass == PASS_MAIN && budget.tier == 0 && (distSq > budget.lodDist * budget.lodDist)
                     )
                 }
             }
@@ -798,7 +803,7 @@ class GameRenderer(
                         x = pylon.x, y = pylon.y, z = pylon.z,
                         yawDeg = yawDeg, pitchDeg = pitchDeg, rollDeg = rollDeg,
                         scale = pylon.scale,
-                        useLod = pass == PASS_MAIN && budget.tier == 0 && (distSq > budget.lodDist * budget.lodDist || qualityLevel <= 0)
+                        useLod = pass == PASS_MAIN && budget.tier == 0 && (distSq > budget.lodDist * budget.lodDist)
                     )
                 }
             }
