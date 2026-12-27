@@ -197,7 +197,7 @@ object IosGame {
                 pollTilt()
             }
         }
-        scope.launch { prefs.state.map { it.graphicsQuality }.distinctUntilChanged().collect { configureGraphics() } }
+        scope.launch { prefs.state.map { listOf(it.graphicsQuality, it.postFxEnabled, it.contactShadowsEnabled, it.reducedMotion) }.distinctUntilChanged().collect { configureGraphics() } }
         scope.launch { prefs.state.map { it.fpsMode }.distinctUntilChanged().collect { applyRefreshRate() } }
 
         if (autoplayTrack >= 0) raceSession.autopilotLocal = true
@@ -257,6 +257,9 @@ object IosGame {
 
     private fun configureGraphics() {
         val r = renderer ?: return
+        r.reducedMotion = prefs.state.value.reducedMotion
+        r.allowPostFx = prefs.state.value.postFxEnabled
+        r.allowContactShadows = prefs.state.value.contactShadowsEnabled
         val q = prefs.state.value.graphicsQuality
         if (q == GraphicsQuality.AUTO) {
             val saved = prefs.state.value.autoGraphicsLevel

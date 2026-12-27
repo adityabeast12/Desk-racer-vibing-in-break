@@ -226,12 +226,14 @@ fun SettingsScreen(
                         }
                         2 -> {
                             SettingRow("Quality") {
-                                val opts = listOf(GraphicsQuality.AUTO, GraphicsQuality.LOW, GraphicsQuality.MEDIUM, GraphicsQuality.HIGH)
-                                DRSegmented(listOf("Auto", "Low", "Med", "High"), opts.indexOf(settings.graphicsQuality).coerceAtLeast(0), { onGraphicsChanged(opts[it]) }, Modifier.width(280.dp), testTagPrefix = "settings_quality")
+                                val opts = listOf(GraphicsQuality.AUTO, GraphicsQuality.LOW, GraphicsQuality.MEDIUM, GraphicsQuality.HIGH, GraphicsQuality.ULTRA)
+                                DRSegmented(listOf("Auto", "Low", "Med", "High", "Ultra"), opts.indexOf(settings.graphicsQuality).coerceAtLeast(0), { onGraphicsChanged(opts[it]) }, Modifier.width(320.dp), testTagPrefix = "settings_quality")
                             }
                             val autoNote = if (settings.graphicsQuality == GraphicsQuality.AUTO && settings.autoGraphicsLevel >= 0)
-                                " (now: level ${settings.autoGraphicsLevel + 1} of 5)" else ""
-                            Text(settings.graphicsQuality.label + autoNote + ". Anti-aliasing changes apply on next launch.", style = DRType.Caption, color = DR.TextLo, modifier = Modifier.padding(bottom = 4.dp))
+                                " (now: ${listOf("Low", "Low", "Medium", "Medium", "High", "Ultra")[settings.autoGraphicsLevel.coerceIn(0, 5)]})" else ""
+                            val lastRace = com.example.render.PerfReadout.raceFps.let { if (it > 0f) " Last race: ${it.toInt()} fps." else "" } +
+                                if (com.example.render.PerfReadout.trimSteps > 0) " Some effects run in a cheaper version to hold 60." else ""
+                            Text(settings.graphicsQuality.label + autoNote + "." + lastRace, style = DRType.Caption, color = DR.TextLo, modifier = Modifier.padding(bottom = 4.dp))
                             SettingRow("Frame rate") {
                                 DRSegmented(listOf("Max", "60", "30"), settings.fpsMode.coerceIn(0, 2), { onFpsModeChanged(it) }, Modifier.width(240.dp), testTagPrefix = "settings_fps")
                             }
@@ -245,8 +247,8 @@ fun SettingsScreen(
                                 color = DR.TextLo,
                                 modifier = Modifier.padding(bottom = 4.dp)
                             )
-                            DRToggle("Post FX", settings.postFxEnabled, onPostFxChanged, subtitle = "Bloom + anti-aliasing", testTag = "settings_postfx")
-                            DRToggle("Contact shadows", settings.contactShadowsEnabled, onContactShadowsChanged, subtitle = "Soft shadows under karts and props", testTag = "settings_shadows")
+                            DRToggle("Post FX", settings.postFxEnabled, onPostFxChanged, subtitle = "Bloom, light shafts, motion blur at high speed", testTag = "settings_postfx")
+                            DRToggle("Shadows", settings.contactShadowsEnabled, onContactShadowsChanged, subtitle = "Soft shadows under karts and props", testTag = "settings_shadows")
                             Text(
                                 "If the phone gets hot, the game lowers quality automatically. Game speed is never affected.",
                                 style = DRType.Caption,

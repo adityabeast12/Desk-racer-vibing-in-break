@@ -54,7 +54,7 @@ object Shaders {
     """
 
     const val LIT_FRAGMENT_SHADER = """
-        precision mediump float;
+        precision highp float; // fp16 (real mediump on Adreno/Mali) blackened reflections and lamp light
         uniform sampler2D uBaseColorTex;
         uniform sampler2D uEnvEquirectTex;
         uniform sampler2D uNormalTex;
@@ -244,6 +244,7 @@ object Shaders {
         uniform sampler2D uBackdropTex;
         uniform vec3 uTint;
         uniform float uIsHardwareSrgb;
+        uniform float uAlpha;
         varying vec2 vTexCoord;
 
         vec3 srgbToLinear(vec3 c) {
@@ -268,7 +269,7 @@ object Shaders {
             vec3 lin = (uIsHardwareSrgb > 0.5) ? raw : srgbToLinear(raw);
             vec3 tinted = lin * srgbToLinear(uTint);
             vec3 mapped = acesToneMap(tinted);
-            gl_FragColor = vec4(linearToSrgb(mapped), 1.0);
+            gl_FragColor = vec4(linearToSrgb(mapped), uAlpha);
         }
     """
 
@@ -304,6 +305,12 @@ object Shaders {
         GLES20.glAttachShader(prog, vs)
         GLES20.glAttachShader(prog, fs)
         GLES20.glLinkProgram(prog)
+        val ok = IntArray(1)
+        GLES20.glGetProgramiv(prog, GLES20.GL_LINK_STATUS, ok, 0)
+        if (ok[0] == 0) {
+            android.util.Log.e("DRPERF", "Shader link: " + GLES20.glGetProgramInfoLog(prog))
+            return 0
+        }
         return prog
     }
 
@@ -311,6 +318,9 @@ object Shaders {
         val shader = GLES20.glCreateShader(type)
         GLES20.glShaderSource(shader, src)
         GLES20.glCompileShader(shader)
+        val ok = IntArray(1)
+        GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, ok, 0)
+        if (ok[0] == 0) android.util.Log.e("DRPERF", "Shader compile: " + GLES20.glGetShaderInfoLog(shader))
         return shader
     }
 }

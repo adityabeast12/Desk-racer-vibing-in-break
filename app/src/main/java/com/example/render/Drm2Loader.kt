@@ -25,7 +25,14 @@ class Drm2PartMesh(
     val indexCount: Int,
     val lodIndexBuffer: ShortBuffer,
     val lodIndexCount: Int
-)
+) {
+    /** v8: baked ambient occlusion, one byte per vertex (null = none shipped). */
+    var aoVbo: GpuBuffer? = null
+    val vbo = GpuBuffer(vertexBuffer)
+    val ibo = GpuBuffer(indexBuffer)
+    val lodIbo = if (lodIndexBuffer === indexBuffer) ibo else GpuBuffer(lodIndexBuffer)
+    fun deleteGpu() { vbo.delete(); aoVbo?.delete(); ibo.delete(); lodIbo.delete() }
+}
 
 class Drm2Model(
     val assetPath: String,

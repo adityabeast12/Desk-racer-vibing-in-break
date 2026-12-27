@@ -12,7 +12,10 @@ class GlMesh(
     val buffer: FloatBuffer,
     val vertexCount: Int,
     val tangentBuffer: FloatBuffer? = null
-)
+) {
+    val vbo = GpuBuffer(buffer)
+    val tangentVbo = tangentBuffer?.let { GpuBuffer(it) }
+}
 
 class TrackRenderMeshes(
     val deskSlabMesh: GlMesh,

@@ -349,12 +349,8 @@ fun DeskRacerAppRoot(
                         com.example.render.MsaaConfigChooser(
                             es3 = supportsEs3,
                             allowMsaa = prefs.state.value.let { st ->
-                                when (st.graphicsQuality) {
-                                    com.example.game.GraphicsQuality.LOW -> false
-                                    // AUTO: only once the governor has shown this device holds level 4+ (next launch)
-                                    com.example.game.GraphicsQuality.AUTO -> st.autoGraphicsLevel >= 4
-                                    else -> true
-                                }
+                                // v8: on ES 3 the renderer has its own MSAA target; a multisampled window would be paid for twice
+                                !supportsEs3 && st.graphicsQuality != com.example.game.GraphicsQuality.LOW
                             }
                         )
                     )

@@ -25,17 +25,46 @@ data class RenderBudget(
     val liteShading: Boolean,
     val propDrawDist: Float,
     val pylonDrawDist: Float,
-    val lodDist: Float
+    val lodDist: Float,
+    /** v8: which [Fx] effects run, and how expensive a version of each (0 Low .. 3 Ultra). */
+    val fx: Int = 0,
+    val tier: Int = 0,
+    /** Samples for the off-screen scene target (0 = draw straight to the screen). */
+    val msaa: Int = 0
 ) {
+    /**
+     * The same preset with [steps] cheaper substitutions, used when a fixed preset can't hold 60 fps.
+     * Step 1 swaps every effect for its next cheaper version (fewer shadow and blur taps, shorter
+     * light-shaft march, room probe instead of the mirrored scene); then resolution and MSAA go;
+     * then the cheapest versions. No effect the player chose is switched off.
+     */
+    fun trimmed(steps: Int): RenderBudget {
+        var b = this
+        if (steps >= 1) b = b.copy(tier = (b.tier - 1).coerceAtLeast(minOf(1, tier)))
+        if (steps >= 2) b = b.copy(renderScale = b.renderScale * 0.88f, maxShortSidePx = (b.maxShortSidePx * 0.88f).toInt())
+        if (steps >= 3) b = b.copy(msaa = minOf(b.msaa, 2))
+        if (steps >= 4) b = b.copy(tier = minOf(1, b.tier))
+        if (steps >= 5) b = b.copy(renderScale = b.renderScale * 0.85f, maxShortSidePx = (b.maxShortSidePx * 0.85f).toInt())
+        return b
+    }
+
     companion object {
+        private const val CHEAP = Fx.NOISE or Fx.AO or Fx.EMISSIVE
+        private const val SURFACE = CHEAP or Fx.BUMP or Fx.ROUGH or Fx.SHADOW or Fx.SSS or Fx.CLEARCOAT or Fx.REFLECT
+
+        /** 0-1 Low, 2-3 Medium, 4 High, 5 Ultra. AUTO moves between them; the presets pin 1, 3, 4 and 5. */
         val LEVELS = listOf(
-            RenderBudget(0, 0.55f, 540, false, false, false, 0f, true, 150f, 110f, 30f),
-            RenderBudget(1, 0.68f, 640, false, false, true, 0f, true, 210f, 150f, 45f),
-            RenderBudget(2, 0.80f, 760, true, true, true, 0.6f, false, 280f, 200f, 65f),
-            RenderBudget(3, 0.90f, 900, true, true, true, 0.85f, false, 340f, 240f, 80f),
-            RenderBudget(4, 1.00f, 1080, true, true, true, 1f, false, 380f, 260f, 90f)
+            RenderBudget(0, 0.55f, 540, false, false, false, 0f, true, 150f, 110f, 30f, fx = Fx.AO or Fx.EMISSIVE, tier = 0),
+            RenderBudget(1, 0.68f, 640, false, false, true, 0f, true, 210f, 150f, 45f, fx = CHEAP, tier = 0),
+            RenderBudget(2, 0.80f, 760, true, true, true, 0.6f, false, 280f, 200f, 65f, fx = SURFACE, tier = 1, msaa = 2),
+            RenderBudget(3, 0.90f, 900, true, true, true, 0.85f, false, 340f, 240f, 80f, fx = Fx.ALL, tier = 1, msaa = 2),
+            RenderBudget(4, 1.00f, 1080, true, true, true, 1f, false, 380f, 260f, 90f, fx = Fx.ALL, tier = 2, msaa = 4),
+            RenderBudget(5, 1.00f, 1440, true, true, true, 1f, false, 420f, 300f, 90f, fx = Fx.ALL, tier = 3, msaa = 4)
         )
-        const val MAX_LEVEL = 4
+        const val MAX_LEVEL = 5
+
+        /** Steps [trimmed] can take before it runs out of cheaper versions. */
+        const val MAX_TRIM = 5
         fun of(level: Int) = LEVELS[level.coerceIn(0, MAX_LEVEL)]
     }
 }
@@ -109,7 +138,8 @@ object DeviceProfiler {
     /** Highest budget AUTO may climb to. Low tier can still reach 3 if it proves it has headroom. */
     fun ceilingLevel(tier: DeviceTier): Int = when (tier) {
         DeviceTier.LOW -> 3
-        else -> RenderBudget.MAX_LEVEL
+        DeviceTier.MID -> 4
+        DeviceTier.HIGH -> RenderBudget.MAX_LEVEL
     }
 }
 
@@ -221,4 +251,10 @@ class PerfGovernor(startLevel: Int, private var ceiling: Int = RenderBudget.MAX_
         const val WINDOW_SEC = 1.5f
         const val SETTLE_SEC = 2.0f
     }
+}
+
+/** What the last race actually ran at, for the Settings screen. */
+object PerfReadout {
+    @Volatile var raceFps = 0f
+    @Volatile var trimSteps = 0
 }

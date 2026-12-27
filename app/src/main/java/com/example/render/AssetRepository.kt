@@ -151,6 +151,7 @@ class AssetRepository(private val context: Context?) {
     fun onGlContextRecreated() {
         textureCache.clear()
         textureIsSrgbHardware.clear()
+        greyTextureId = 0
         anisotropyChecked = false
         supportsEs3Srgb = checkEs3Support()
         whiteTextureId = createSolidColorTexture(255, 255, 255, 255, isLinear = false)
@@ -186,6 +187,13 @@ class AssetRepository(private val context: Context?) {
             whiteTextureId = createSolidColorTexture(255, 255, 255, 255, isLinear = false)
         }
         return whiteTextureId
+    }
+
+    private var greyTextureId = 0
+    /** Flat 0.45 data texture (default roughness). */
+    fun getGreyTexture(): Int {
+        if (greyTextureId == 0) greyTextureId = createSolidColorTexture(115, 115, 115, 255, isLinear = true)
+        return greyTextureId
     }
 
     fun getFlatNormalTexture(): Int {
@@ -226,6 +234,7 @@ class AssetRepository(private val context: Context?) {
             val f = Drm2Loader.resolveLocalAssetFile(assetPath)
             if (f != null) DrmModelLoader.parseDrmBytes(assetPath, f.readBytes()) else null
         }
+        if (loaded != null) attachAo(assetPath, loaded.parts.map { it.vertexCount }) { i, b -> loaded.parts[i].aoVbo = b }
         drm1Cache[assetPath] = loaded
         return loaded
     }
@@ -234,8 +243,35 @@ class AssetRepository(private val context: Context?) {
         if (assetPath.isBlank()) return null
         if (drm2Cache.containsKey(assetPath)) return drm2Cache[assetPath]
         val loaded = Drm2Loader.loadFromAssets(context, assetPath)
+        if (loaded != null) attachAo(assetPath, loaded.parts.map { it.vertexCount }) { i, b -> loaded.parts[i].aoVbo = b }
         drm2Cache[assetPath] = loaded
         return loaded
+    }
+
+    /** Baked AO lives next to the model as `<model>.ao`: one byte per vertex, parts in order. */
+    private fun attachAo(modelPath: String, counts: List<Int>, set: (Int, GpuBuffer) -> Unit) {
+        val path = modelPath.removeSuffix(".drm") + ".ao"
+        val bytes = try {
+            if (context != null) context.assets.open(path).use { it.readBytes() }
+            else Drm2Loader.resolveLocalAssetFile(path)?.readBytes()
+        } catch (_: Exception) { null } ?: return
+        if (bytes.size != counts.sum()) { Log.w(TAG, "AO size mismatch for $path"); return }
+        var o = 0
+        for ((i, n) in counts.withIndex()) {
+            val b = ByteBuffer.allocateDirect(n).order(ByteOrder.nativeOrder())
+            b.put(bytes, o, n); b.position(0); o += n
+            set(i, GpuBuffer(b, n))
+        }
+    }
+
+    /** Roughness, AO and other data maps: linear, never sRGB-decoded. White if the asset is missing. */
+    fun getDataTexture(assetPath: String, repeatWrap: Boolean): Int {
+        val key = "D:$assetPath"
+        textureCache[key]?.let { return it }
+        val id = loadTextureFromAsset(assetPath, repeatWrap, isNormalMap = true)
+        val tex = if (id == getFlatNormalTexture()) getWhiteTexture() else id
+        textureCache[key] = tex
+        return tex
     }
 
     /**
@@ -261,7 +297,7 @@ class AssetRepository(private val context: Context?) {
                 key.contains("models/items/") ||
                 key.contains("toy_car") ||
                 key.contains("room_studio")
-            if (!isCore && texId != 0 && texId != whiteTextureId && texId != flatNormalTextureId) {
+            if (!isCore && texId != 0 && texId != whiteTextureId && texId != flatNormalTextureId && texId != greyTextureId) {
                 toRemoveKeys.add(key)
                 toDeleteIds.add(texId)
             }
@@ -284,7 +320,7 @@ class AssetRepository(private val context: Context?) {
                 !it.endsWith("damask_chair.drm")
         }
         for (k in drm2Keys) {
-            drm2Cache.remove(k)
+            drm2Cache.remove(k)?.let { m -> PropMaterial.forget(m); m.parts.forEach { it.deleteGpu() } }
         }
     }
 

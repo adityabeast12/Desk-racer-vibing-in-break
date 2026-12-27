@@ -157,6 +157,9 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             prefs.state.map { it.graphicsQuality }.distinctUntilChanged().collect { configureGraphics() }
         }
         lifecycleScope.launch {
+            prefs.state.map { Triple(it.postFxEnabled, it.contactShadowsEnabled, it.reducedMotion) }.distinctUntilChanged().collect { applyFxToggles() }
+        }
+        lifecycleScope.launch {
             prefs.state.map { it.fpsMode }.distinctUntilChanged().collect { applyDisplayRefreshRate() }
         }
 
@@ -437,10 +440,8 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         if (!thermalStepDownApplied) {
             thermalStepDownApplied = true
             val cur = prefs.state.value
-            if (cur.postFxEnabled) {
-                prefs.updatePostFxEnabled(false)
-            }
             val nextQual = when (cur.graphicsQuality) {
+                GraphicsQuality.ULTRA -> GraphicsQuality.HIGH
                 GraphicsQuality.HIGH -> GraphicsQuality.MEDIUM
                 GraphicsQuality.MEDIUM -> GraphicsQuality.LOW
                 GraphicsQuality.LOW -> GraphicsQuality.LOW
@@ -568,8 +569,16 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private var deviceTier: DeviceTier = DeviceTier.MID
 
     /** v7.5: (re)configure graphics from the Quality setting: fixed budget, or AUTO with the governor. */
+    private fun applyFxToggles() {
+        val r = gameRendererRef ?: return
+        r.reducedMotion = prefs.state.value.reducedMotion
+        r.allowPostFx = prefs.state.value.postFxEnabled
+        r.allowContactShadows = prefs.state.value.contactShadowsEnabled
+    }
+
     private fun configureGraphics() {
         val r = gameRendererRef ?: return
+        applyFxToggles()
         val q = prefs.state.value.graphicsQuality
         if (q == GraphicsQuality.AUTO) {
             val saved = prefs.state.value.autoGraphicsLevel

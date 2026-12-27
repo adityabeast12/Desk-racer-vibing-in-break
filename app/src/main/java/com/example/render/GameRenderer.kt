@@ -2,6 +2,7 @@ package com.example.render
 
 import android.content.Context
 import android.opengl.GLES20
+import android.opengl.GLES30
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
 import com.example.game.DynamicHazardKind
@@ -38,11 +39,22 @@ class GameRenderer(
     private val appContext: Context? = null
 ) : GLSurfaceView.Renderer {
 
+    private companion object {
+        const val PASS_MAIN = 0; const val PASS_SHADOW = 1; const val PASS_MIRROR = 2
+        const val MIRROR_Y = 0.02f
+        /** 0 below 92 % of top speed, ramping to 1 at boost speed. */
+        fun blurAmount(speed: Float): Float = ((speed / GameConstants.TOP_SPEED - 0.92f) / 0.33f).coerceIn(0f, 1f)
+    }
+
     @Volatile
     var allowHighParticles: Boolean = true
 
     @Volatile
     var allowContactShadows: Boolean = true
+
+    /** Accessibility: the Reduced motion setting also removes motion blur. */
+    @Volatile
+    var reducedMotion: Boolean = false
 
     @Volatile
     var allowPostFx: Boolean = true
@@ -65,7 +77,14 @@ class GameRenderer(
     /** GL-thread callback with the GPU name once the context exists. */
     @Volatile var onGpuDetected: ((String) -> Unit)? = null
 
+    @Volatile private var trimGovernor: PerfGovernor? = null
+    @Volatile private var presetLevel = 4
+
     fun applyFixedBudget(level: Int) {
+        // a preset picked by hand is guarded too: below 60 fps its effects drop to cheaper versions
+        trimGovernor = if (governor == null) PerfGovernor(RenderBudget.MAX_TRIM, RenderBudget.MAX_TRIM) else null
+        presetLevel = level
+        PerfReadout.trimSteps = 0
         val b = RenderBudget.of(level)
         budget = b
         qualityLevel = if (b.normalMaps <= 0f) 0 else if (b.normalMaps < 0.9f) 1 else 2
@@ -104,36 +123,12 @@ class GameRenderer(
     private val camera = Camera()
     private val particles = Particles(maxParticles = 480)
 
-    // Unified PBR-lite program
-    private var litProgram = 0
-    private var litPosLoc = 0
-    private var litNormLoc = 0
-    private var litTexCoordLoc = 0
-    private var litVertColorLoc = 0
-    private var litPaintMaskLoc = 0
-    private var litTangentLoc = 0
-    private var litMvpLoc = 0
-    private var litModelLoc = 0
-    private var litBaseColorTexLoc = 0
-    private var litEnvEquirectTexLoc = 0
-    private var litNormalTexLoc = 0
-    private var litBaseColorFactorLoc = 0
-    private var litPaintColorLoc = 0
-    private var litLiveryLoc = -1
-    private var litLiveryColorLoc = -1
-    private var litPaintMatLoc = -1
-    private var litPartOffsetLoc = -1
-    private var litTintLoc = 0
-    private var litMaterialParamsLoc = 0
-    private var litNormalParamsLoc = 0
-    private var litSkyAmbientLoc = 0
-    private var litGroundAmbientLoc = 0
-    private var litKeyLightDirLoc = 0
-    private var litKeyLightColorLoc = 0
-    private var litPointLightPosLoc = 0
-    private var litPointLightColorLoc = 0
-    private var litFogColorLoc = 0
-    private var litCamPosLoc = 0
+    // Lit program currently in use. v8: one compiled variant per effect mask, see [useLit].
+    private var L = LitProgram.NONE
+    private val litVariants = HashMap<Int, LitProgram>()
+    private var es3 = false
+    /** QA only: force the v7 shader. */
+    var qaLegacy = false
 
     // Equirectangular backdrop dome program
     private var backdropProgram = 0
@@ -143,6 +138,7 @@ class GameRenderer(
     private var backdropTexLoc = 0
     private var backdropTintLoc = 0
     private var backdropIsSrgbLoc = 0
+    private var backdropAlphaLoc = -1
 
     // Unlit particle & contact AO program
     private var unlitProgram = 0
@@ -225,36 +221,13 @@ class GameRenderer(
 
         assetRepo.onGlContextRecreated()
 
-        litProgram = Shaders.compileProgram(Shaders.LIT_VERTEX_SHADER, Shaders.LIT_FRAGMENT_SHADER)
-        litPosLoc = GLES20.glGetAttribLocation(litProgram, "aPosition")
-        litNormLoc = GLES20.glGetAttribLocation(litProgram, "aNormal")
-        litTexCoordLoc = GLES20.glGetAttribLocation(litProgram, "aTexCoord")
-        litVertColorLoc = GLES20.glGetAttribLocation(litProgram, "aVertColor")
-        litPaintMaskLoc = GLES20.glGetAttribLocation(litProgram, "aPaintMask")
-        litTangentLoc = GLES20.glGetAttribLocation(litProgram, "aTangent")
-
-        litMvpLoc = GLES20.glGetUniformLocation(litProgram, "uMvpMatrix")
-        litModelLoc = GLES20.glGetUniformLocation(litProgram, "uModelMatrix")
-        litBaseColorTexLoc = GLES20.glGetUniformLocation(litProgram, "uBaseColorTex")
-        litEnvEquirectTexLoc = GLES20.glGetUniformLocation(litProgram, "uEnvEquirectTex")
-        litNormalTexLoc = GLES20.glGetUniformLocation(litProgram, "uNormalTex")
-        litBaseColorFactorLoc = GLES20.glGetUniformLocation(litProgram, "uBaseColorFactor")
-        litPaintColorLoc = GLES20.glGetUniformLocation(litProgram, "uPaintColor")
-        litLiveryLoc = GLES20.glGetUniformLocation(litProgram, "uLivery")
-        litLiveryColorLoc = GLES20.glGetUniformLocation(litProgram, "uLiveryColor")
-        litPaintMatLoc = GLES20.glGetUniformLocation(litProgram, "uPaintMat")
-        litPartOffsetLoc = GLES20.glGetUniformLocation(litProgram, "uPartOffset")
-        litTintLoc = GLES20.glGetUniformLocation(litProgram, "uTintColor")
-        litMaterialParamsLoc = GLES20.glGetUniformLocation(litProgram, "uMaterialParams")
-        litNormalParamsLoc = GLES20.glGetUniformLocation(litProgram, "uNormalParams")
-        litSkyAmbientLoc = GLES20.glGetUniformLocation(litProgram, "uSkyAmbient")
-        litGroundAmbientLoc = GLES20.glGetUniformLocation(litProgram, "uGroundAmbient")
-        litKeyLightDirLoc = GLES20.glGetUniformLocation(litProgram, "uKeyLightDir")
-        litKeyLightColorLoc = GLES20.glGetUniformLocation(litProgram, "uKeyLightColor")
-        litPointLightPosLoc = GLES20.glGetUniformLocation(litProgram, "uPointLightPos")
-        litPointLightColorLoc = GLES20.glGetUniformLocation(litProgram, "uPointLightColor")
-        litFogColorLoc = GLES20.glGetUniformLocation(litProgram, "uFogColor")
-        litCamPosLoc = GLES20.glGetUniformLocation(litProgram, "uCameraPos")
+        GpuBuffer.generation++
+        post.onContext(); depthProgram = LitProgram.NONE
+        litVariants.clear()
+        L = LitProgram.NONE
+        es3 = !qaLegacy && (GLES20.glGetString(GLES20.GL_VERSION) ?: "").contains("OpenGL ES 3")
+        useLit(activeFx())
+        noiseTexId = if (es3) NoiseTexture.create() else 0
 
         backdropProgram = Shaders.compileProgram(Shaders.BACKDROP_VERTEX_SHADER, Shaders.BACKDROP_FRAGMENT_SHADER)
         backdropPosLoc = GLES20.glGetAttribLocation(backdropProgram, "aPosition")
@@ -262,6 +235,7 @@ class GameRenderer(
         backdropMvpLoc = GLES20.glGetUniformLocation(backdropProgram, "uMvpMatrix")
         backdropTexLoc = GLES20.glGetUniformLocation(backdropProgram, "uBackdropTex")
         backdropTintLoc = GLES20.glGetUniformLocation(backdropProgram, "uTint")
+        backdropAlphaLoc = GLES20.glGetUniformLocation(backdropProgram, "uAlpha")
         backdropIsSrgbLoc = GLES20.glGetUniformLocation(backdropProgram, "uIsHardwareSrgb")
 
         unlitProgram = Shaders.compileProgram(Shaders.UNLIT_VERTEX_SHADER, Shaders.UNLIT_FRAGMENT_SHADER)
@@ -284,6 +258,29 @@ class GameRenderer(
         clearSkidMarks()
     }
 
+    /** Effects wanted by the preset, minus what the user or the device rules out. */
+    private fun activeFx(): Int {
+        if (!es3) return 0
+        var m = qaFxMask ?: budget.fx
+        if (reducedMotion) m = m and Fx.MOTION_BLUR.inv()
+        if (!allowPostFx) m = m and Fx.POST_BITS.inv()
+        if (!allowContactShadows) m = m and Fx.SHADOW.inv()
+        return m
+    }
+    /** QA only: overrides the preset's effect mask (before/after shots of one frozen frame). */
+    @Volatile var qaFxMask: Int? = null
+    /** QA only: draw the current moment again without advancing camera or particles. */
+    @Volatile var qaFreeze = false
+    private var fx = 0
+    private var noiseTexId = 0
+
+    private fun useLit(mask: Int, clip: Boolean = false) {
+        val bits = mask and Fx.LIT_BITS
+        val tier = budget.tier
+        L = litVariants.getOrPut(bits or (tier shl 16) or (if (clip) 1 shl 20 else 0)) { LitProgram.compile(es3, bits, tier, clip) }
+        GLES20.glUseProgram(L.id)
+    }
+
     private fun clearSkidMarks() {
         skidWriteCursor = 0
         skidTotalCount = 0
@@ -295,6 +292,11 @@ class GameRenderer(
     private fun warmCoreAssetsIfNeeded() {
         if (coreAssetsWarmed) return
         coreAssetsWarmed = true
+        // compile this preset's shaders and the next cheaper set now, not mid-race
+        if (es3) {
+            val m = activeFx() and Fx.LIT_BITS
+            for (t in setOf(budget.tier, (budget.tier - 1).coerceAtLeast(0))) litVariants.getOrPut(m or (t shl 16)) { LitProgram.compile(true, m, t) }
+        }
         for (body in KartBodyType.entries) {
             if (body.isDrm2) {
                 val m2 = assetRepo.getDrm2Model(body.drmAssetPath)
@@ -403,9 +405,23 @@ class GameRenderer(
                 onBudgetChanged?.invoke(b, gov.capHz)
             }
         }
+        val trim = trimGovernor
+        if (trim != null && captureStepper == null && prevRealNs != 0L && lastDrawnPhase == RacePhase.RACING) {
+            if (trim.onFrame((lastRealFrameNs - prevRealNs) / 1e9f, minOf(userTargetHz, 60f))) {
+                val steps = RenderBudget.MAX_TRIM - trim.level
+                val b = RenderBudget.of(presetLevel).trimmed(steps)
+                PerfReadout.trimSteps = steps
+                if (b != budget) {
+                    budget = b
+                    android.util.Log.i("DRPERF", "preset $presetLevel trimmed by $steps (window fps=%.1f)".format(trim.lastWindowFps))
+                    onBudgetChanged?.invoke(b, 0f)
+                }
+            }
+        }
+        (gov ?: trim)?.lastWindowFps?.let { if (it > 0f) PerfReadout.raceFps = it }
         val stepper = captureStepper
         val frameNowNs = stepper?.invoke() ?: lastRealFrameNs
-        val frameDt = if (stepper != null) 1f / 30f
+        val frameDt = if (qaFreeze) 0f else if (stepper != null) 1f / 30f
             else if (lastDrawFrameNs == 0L) GameConstants.SIM_DT
             else ((frameNowNs - lastDrawFrameNs) / 1_000_000_000f).coerceIn(0.001f, 0.1f)
         lastDrawFrameNs = frameNowNs
@@ -427,12 +443,19 @@ class GameRenderer(
             return
         }
         lastDrawnPhase = snap.phase
+        fx = activeFx()
         val track = Tracks.byId(snap.trackId)
         val fogRgb = Meshes.hexToRgb(track.fogHex)
 
+        // iOS (and some wrappers) draw into a framebuffer that isn't 0
+        GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, fboQuery, 0)
+        post.defaultFbo = fboQuery[0]
+        offscreen = es3 && (budget.msaa > 0 || fx and Fx.POST_BITS != 0) && surfaceFrameCount > 1 && post.ensure(viewportWidth, viewportHeight, budget.msaa, budget.tier)
+        maskOn = offscreen && fx and Fx.BLOOM != 0
+
         GLES20.glClearColor(fogRgb[0], fogRgb[1], fogRgb[2], 1f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT or (if (hasStencil) GLES20.GL_STENCIL_BUFFER_BIT else 0))
-        if (litProgram == 0) return
+        if (L.id == 0) return
 
         // Complete Frame 1 immediately so WindowManager SurfaceSyncGroup finishes in <10ms
         if (surfaceFrameCount == 1) {
@@ -479,49 +502,29 @@ class GameRenderer(
         )
         Matrix.multiplyMM(vpMatrix, 0, projMatrix, 0, viewMatrix, 0)
 
+        val lp = if (garageActive) com.example.game.LightingPreset.SUNNY_STUDIO else track.lightingPreset
+        shadowValid = false; mirrorValid = false
+        if (fx and Fx.SHADOW != 0 && localKart != null) renderShadowMap(track, snap, localKart, garageActive, lp)
+
         // 1. Draw Equirectangular Room Backdrop Sphere (depth write OFF)
         val backdropPath = if (garageActive) "textures/backdrops/room_studio.jpg" else track.backdropEquirect
         val backdropTexId = assetRepo.getTextureId(backdropPath, repeatWrap = false)
         currentEnvIsSrgb = if (assetRepo.isTextureHardwareSrgb(backdropTexId)) 1f else 0f
+        if (fx and Fx.REFLECT != 0 && budget.tier >= 2) renderMirror(track, snap, localKart, garageActive, lp, backdropTexId, fogRgb)
+        if (offscreen) {
+            post.beginScene()
+            GLES20.glClearColor(fogRgb[0], fogRgb[1], fogRgb[2], 0f)
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT or GLES20.GL_STENCIL_BUFFER_BIT)
+        } else if (es3) {
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, post.defaultFbo)
+            GLES20.glViewport(0, 0, viewportWidth, viewportHeight)
+        }
+        if (maskOn) GLES20.glDisable(GLES20.GL_BLEND) else GLES20.glEnable(GLES20.GL_BLEND)
         drawBackdropDome(backdropTexId, track)
 
         // 2. Setup Unified PBR-Lite Shader & Lighting Preset Uniforms
-        GLES20.glUseProgram(litProgram)
-        val lp = if (garageActive) com.example.game.LightingPreset.SUNNY_STUDIO else track.lightingPreset
-        GLES20.glUniform3f(litSkyAmbientLoc, lp.skyAmbientRgb[0], lp.skyAmbientRgb[1], lp.skyAmbientRgb[2])
-        GLES20.glUniform3f(litGroundAmbientLoc, lp.groundAmbientRgb[0], lp.groundAmbientRgb[1], lp.groundAmbientRgb[2])
-        GLES20.glUniform3f(litKeyLightDirLoc, lp.keyLightDir[0], lp.keyLightDir[1], lp.keyLightDir[2])
-        GLES20.glUniform3f(litKeyLightColorLoc, lp.keyLightRgb[0], lp.keyLightRgb[1], lp.keyLightRgb[2])
-
-        val lampProp = track.placedProps.firstOrNull { it.isEmissiveLamp }
-        val ptX = if (garageActive && localKart != null) localKart.x - 4f else (lampProp?.x ?: -80f)
-        val ptY = if (garageActive && localKart != null) localKart.y + 8f else ((lampProp?.y ?: 0f) + 32f)
-        val ptZ = if (garageActive && localKart != null) localKart.z + 4f else (lampProp?.z ?: 0f)
-        GLES20.glUniform3f(litPointLightPosLoc, ptX, ptY, ptZ)
-        GLES20.glUniform3f(litPointLightColorLoc, lp.pointLightRgb[0], lp.pointLightRgb[1], lp.pointLightRgb[2])
-        GLES20.glUniform3f(litFogColorLoc, fogRgb[0], fogRgb[1], fogRgb[2])
-        GLES20.glUniform3f(litCamPosLoc, camera.posX, camera.posY, camera.posZ)
-
-        // Bind environment equirectangular texture to unit 1, flat normal to unit 2
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, backdropTexId)
-        GLES20.glUniform1i(litEnvEquirectTexLoc, 1)
-
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE2)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, assetRepo.getFlatNormalTexture())
-        GLES20.glUniform1i(litNormalTexLoc, 2)
-
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-        GLES20.glUniform1i(litBaseColorTexLoc, 0)
-
-        if (litPaintMaskLoc >= 0) {
-            GLES20.glDisableVertexAttribArray(litPaintMaskLoc)
-            GLES20.glVertexAttrib1f(litPaintMaskLoc, 0f)
-        }
-        if (litTangentLoc >= 0) {
-            GLES20.glDisableVertexAttribArray(litTangentLoc)
-            GLES20.glVertexAttrib3f(litTangentLoc, 1f, 0f, 0f)
-        }
+        useLit(fx)
+        setupLit(track, localKart, garageActive, lp, backdropTexId, fogRgb)
 
         // Part D2: Normal map strength based on quality setting (0.0 Low, 0.8 Medium, 1.0 High)
         val normalStrength = budget.normalMaps
@@ -548,6 +551,7 @@ class GameRenderer(
 
         Matrix.setIdentityM(modelMatrix, 0)
         // Desk surface with tangent = world +X (1, 0, 0) and surfaceNormal
+        setGround(1, track.surfaceTexture, wet = !garageActive)
         renderLitMeshBuffer(
             mesh = tMeshes.deskSlabMesh,
             texId = surfaceTexId,
@@ -559,6 +563,7 @@ class GameRenderer(
 
         if (!garageActive) {
             // Road surface with spline tangent buffer and roadNormal
+            setGround(2, track.roadTexture)
             renderLitMeshBuffer(
                 mesh = tMeshes.roadRibbonMesh,
                 texId = roadTexId,
@@ -567,13 +572,16 @@ class GameRenderer(
                 normalTexId = roadNormId,
                 normalMapStrength = normalStrength
             )
+            setGround(3, track.kerbTexture)
             renderLitMeshBuffer(tMeshes.kerbRibbonMesh, kerbTexId, 1f, 1f, 1f, 1f, roughness = 0.50f)
+            setGround(0)
             renderLitMeshBuffer(tMeshes.finishBannerMesh, finishTexId, 1f, 1f, 1f, 1f, roughness = 0.45f)
             if (tMeshes.bridgeSupportMesh.vertexCount > 0) {
                 renderLitMeshBuffer(tMeshes.bridgeSupportMesh, walnutTexId, 1f, 1f, 1f, 1f, roughness = 0.58f)
             }
         }
 
+        setGround(0)
         // Part D3: Track Decals, Start Grid Boxes, Boost Pad Chevrons, and Drift Skid Trails
         if (!garageActive) {
             drawTrackDecalsAndGridBoxes(track, snap)
@@ -676,16 +684,79 @@ class GameRenderer(
 
         // 4. Draw Contact AO Shadow Rings under Landmarks, Pylons & Karts (Part D9)
         if (allowContactShadows) {
+            blendUnlit(0f)
             drawAllContactShadows(track, snap, garageActive)
-            GLES20.glUseProgram(litProgram)
+            GLES20.glUseProgram(L.id)
         }
 
+        drawObjects(track, snap, localKart, garageActive, PASS_MAIN)
+
+        if (!garageActive) {
+            // Bathtub Rim translucent water plane (Track ID 5)
+            if (track.id == 5) {
+                drawLitMesh(
+                    unitCube, assetRepo.getWhiteTexture(),
+                    x = 0f, y = -0.35f, z = 0f,
+                    sx = track.deskHalfExtentX * 1.4f, sy = 0.08f, sz = track.deskHalfExtentZ * 1.4f,
+                    r = 0.22f, g = 0.80f, b = 0.98f, a = 0.48f,
+                    roughness = 0.10f
+                )
+            }
+
+            // 15. Update & Draw Pooled Unlit Particles (Sparks, Flames, Stall Smoke, Confetti, Dust)
+            particles.setBillboardBasis(viewMatrix[0], viewMatrix[4], viewMatrix[8], viewMatrix[1], viewMatrix[5], viewMatrix[9])
+            particles.emitForKarts(
+                dt = frameDt,
+                karts = snap.karts,
+                allowFullParticles = allowHighParticles,
+                celebrationConfettiActive = snap.celebrationConfettiActive,
+                focusKart = localKart
+            )
+            if (particles.activeVertexCount > 0) {
+                GLES20.glUseProgram(unlitProgram)
+                GLES20.glUniformMatrix4fv(unlitMvpLoc, 1, false, vpMatrix, 0)
+                GLES20.glUniform4f(unlitTintLoc, 1f, 1f, 1f, 1f)
+
+                val stride = Meshes.UNLIT_STRIDE_BYTES
+                val buf = particles.vertexBuffer
+                buf.position(0)
+                GLES20.glEnableVertexAttribArray(unlitPosLoc)
+                GLES20.glVertexAttribPointer(unlitPosLoc, 3, GLES20.GL_FLOAT, false, stride, buf)
+
+                buf.position(3)
+                GLES20.glEnableVertexAttribArray(unlitColorLoc)
+                GLES20.glVertexAttribPointer(unlitColorLoc, 4, GLES20.GL_FLOAT, false, stride, buf)
+
+                GLES20.glDepthMask(false) // translucent puffs must not punch holes in each other
+                blendUnlit(0f)
+                if (particles.glowStartVertex > 0) GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, particles.glowStartVertex)
+                val glowing = particles.activeVertexCount - particles.glowStartVertex
+                if (glowing > 0) {
+                    blendUnlit(if (fx and Fx.EMISSIVE != 0) 1f else 0f)
+                    GLES20.glDrawArrays(GLES20.GL_TRIANGLES, particles.glowStartVertex, glowing)
+                }
+                GLES20.glDepthMask(true)
+                GLES20.glDisableVertexAttribArray(unlitColorLoc)
+                GLES20.glDisableVertexAttribArray(unlitPosLoc)
+            }
+        }
+        if (offscreen) finishFrame(snap, track, localKart, lp, garageActive, frameDt)
+    }
+
+    private fun farFromCamera(x: Float, z: Float, d: Float): Boolean {
+        val dx = x - camera.posX; val dz = z - camera.posZ
+        return dx * dx + dz * dz > d * d
+    }
+
+    /** Everything standing on the desk. Shared by the main view, the shadow map and the mirror pass. */
+    private fun drawObjects(track: Track, snap: WorldRenderSnapshot, localKart: RenderKartSnapshot?, garageActive: Boolean, pass: Int) {
         if (!garageActive) {
             // 5. Start/Finish Overhead Gantry + 3 Countdown Lights + Flags
             drawStartFinishGantry(track.samples.first(), track.roadWidth, snap.countdownLightsLit)
 
             // 6. Draw Functional Ramps & Sticky Boost Pads (with boost_chevrons.png decal)
             for (prop in track.props) {
+                if (pass != PASS_MAIN && farFromCamera(prop.x, prop.z, 60f)) continue
                 drawFunctionalTrackProp(prop, track)
             }
 
@@ -695,7 +766,8 @@ class GameRenderer(
                 val dx = placed.x - camera.posX
                 val dz = placed.z - camera.posZ
                 val distSq = dx * dx + dz * dz
-                if (distSq > budget.propDrawDist * budget.propDrawDist) continue
+                val far = when (pass) { PASS_SHADOW -> if (budget.tier >= 2) 42f else 0f; PASS_MIRROR -> 170f; else -> budget.propDrawDist }
+                if (distSq > far * far) continue
                 val drm2 = assetRepo.getDrm2Model(placed.model)
                 if (drm2 != null) {
                     val yawDeg = Math.toDegrees(placed.yawRad.toDouble()).toFloat()
@@ -704,7 +776,7 @@ class GameRenderer(
                         x = placed.x, y = placed.y, z = placed.z,
                         yawDeg = yawDeg, pitchDeg = 0f, rollDeg = 0f,
                         scale = placed.scale,
-                        useLod = distSq > budget.lodDist * budget.lodDist || qualityLevel <= 0
+                        useLod = pass == PASS_MAIN && budget.tier == 0 && (distSq > budget.lodDist * budget.lodDist || qualityLevel <= 0)
                     )
                 }
             }
@@ -714,7 +786,8 @@ class GameRenderer(
                 val dx = pylon.x - camera.posX
                 val dz = pylon.z - camera.posZ
                 val distSq = dx * dx + dz * dz
-                if (distSq > budget.pylonDrawDist * budget.pylonDrawDist) continue
+                val far = when (pass) { PASS_SHADOW -> 40f; PASS_MIRROR -> 70f; else -> budget.pylonDrawDist }
+                if (distSq > far * far) continue
                 val drm2 = assetRepo.getDrm2Model(pylon.modelPath)
                 if (drm2 != null) {
                     val yawDeg = Math.toDegrees(pylon.yawRad.toDouble()).toFloat()
@@ -725,7 +798,7 @@ class GameRenderer(
                         x = pylon.x, y = pylon.y, z = pylon.z,
                         yawDeg = yawDeg, pitchDeg = pitchDeg, rollDeg = rollDeg,
                         scale = pylon.scale,
-                        useLod = distSq > budget.lodDist * budget.lodDist || qualityLevel <= 0
+                        useLod = pass == PASS_MAIN && budget.tier == 0 && (distSq > budget.lodDist * budget.lodDist || qualityLevel <= 0)
                     )
                 }
             }
@@ -738,7 +811,7 @@ class GameRenderer(
             // 10. Draw Active Gold Coins (`models/coin.drm`)
             val drmCoin = assetRepo.getDrm1Model("models/coin.drm")
             for (coin in snap.coins) {
-                if (!coin.active) continue
+                if (!coin.active || pass != PASS_MAIN && farFromCamera(coin.x, coin.z, 38f)) continue
                 val deg = Math.toDegrees(coin.rotationRad.toDouble()).toFloat()
                 if (drmCoin != null) {
                     drawDrm1ModelSimple(
@@ -766,7 +839,7 @@ class GameRenderer(
             // 11. Draw Item Boxes (`models/items/star_sticker.drm` spinning inside translucent crystal frame)
             val starModel = assetRepo.getDrm2Model("models/items/star_sticker.drm")
             for (box in snap.itemBoxes) {
-                if (!box.active) continue
+                if (!box.active || pass != PASS_MAIN && farFromCamera(box.x, box.z, 60f)) continue
                 val deg = Math.toDegrees(box.rotationRad.toDouble()).toFloat()
                 val bobY = box.y + sin(box.rotationRad * 2f) * 0.18f
                 if (starModel != null) {
@@ -777,7 +850,7 @@ class GameRenderer(
                         scale = 85f
                     )
                 }
-                drawLitMeshRotated(
+                if (pass != PASS_SHADOW) drawLitMeshRotated(
                     rainbowCube, assetRepo.getWhiteTexture(),
                     x = box.x, y = bobY, z = box.z,
                     rxDeg = deg * 0.6f, ryDeg = deg, rzDeg = 25f,
@@ -789,18 +862,21 @@ class GameRenderer(
 
             // 12. Draw Time Trial Ghost Kart (translucent 42% alpha)
             val ghost = snap.ghostKart
-            if (ghost != null) {
+            if (ghost != null && pass != PASS_SHADOW) {
                 drawGhostKart3D(ghost)
             }
         }
 
         // 13. Draw All Karts (DRM1 karts + 6th `CLASSIC_TOY` DRM2 kart + 3D held items)
+        setDynamic(true)
         val isBattle = snap.gameMode == GameMode.BATTLE_BALLOONS
         for (kart in snap.karts) {
             if (garageActive && localKart != null && kart.slotIndex != localKart.slotIndex) continue
+            if (pass != PASS_MAIN && farFromCamera(kart.x, kart.z, 80f)) continue
+            if (pass == PASS_SHADOW && kart.isGhostMode) continue
             if (!kart.isInvulnerableFlashing) {
                 var alpha = if (kart.isGhostMode) 0.50f else 1.0f
-                if (localKart != null && kart.slotIndex != localKart.slotIndex && !garageActive) {
+                if (localKart != null && kart.slotIndex != localKart.slotIndex && !garageActive && pass == PASS_MAIN) {
                     alpha = minOf(alpha, occluderFade(kart, localKart))
                 }
                 drawKart3D(
@@ -869,48 +945,229 @@ class GameRenderer(
                     }
                 }
             }
+        }
+        setDynamic(false)
+    }
 
-            // Bathtub Rim translucent water plane (Track ID 5)
-            if (track.id == 5) {
-                drawLitMesh(
-                    unitCube, assetRepo.getWhiteTexture(),
-                    x = 0f, y = -0.35f, z = 0f,
-                    sx = track.deskHalfExtentX * 1.4f, sy = 0.08f, sz = track.deskHalfExtentZ * 1.4f,
-                    r = 0.22f, g = 0.80f, b = 0.98f, a = 0.48f,
-                    roughness = 0.10f
-                )
+    private val post = PostFx()
+    private val frame = PostFx.Frame()
+    private val fboQuery = IntArray(1)
+    private var offscreen = false
+    /** The scene's alpha channel is a glow mask (for bloom), not coverage. */
+    private var maskOn = false
+    private var shadowValid = false
+    private var mirrorValid = false
+    private var bakeFlag = 0f
+    private var dynamicFlag = 0f
+    private var depthProgram = LitProgram.NONE
+    private val shadowTexMatrix = FloatArray(16)
+    private val lightView = FloatArray(16); private val lightProj = FloatArray(16)
+    private val savedVp = FloatArray(16); private val tmpM = FloatArray(16)
+
+    private fun shadowResFor(tier: Int) = when (tier) { 0, 1 -> 768; 2 -> 1280; else -> 2048 }
+
+    /** Opaque draws overwrite (and store their glow in alpha); see-through ones blend and only dim the glow behind them. */
+    private fun setBlend(alpha: Float, textureHasAlpha: Boolean = false) {
+        if (!maskOn) { GLES20.glEnable(GLES20.GL_BLEND); return }
+        if (alpha >= 0.995f && !textureHasAlpha) { GLES20.glDisable(GLES20.GL_BLEND); setMask(true) }
+        else {
+            GLES20.glEnable(GLES20.GL_BLEND)
+            GLES20.glBlendColor(0f, 0f, 0f, currentGlow)
+            GLES20.glBlendFuncSeparate(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA, GLES20.GL_CONSTANT_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            setMask(false)
+        }
+    }
+    /** Blend state for draws that don't use the lit shader (particles, skid marks, contact shadows). */
+    private fun blendUnlit(glow: Float) {
+        GLES20.glEnable(GLES20.GL_BLEND)
+        if (!maskOn) return
+        GLES20.glBlendColor(0f, 0f, 0f, glow)
+        GLES20.glBlendFuncSeparate(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA, GLES20.GL_CONSTANT_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+    }
+    private var currentGlow = 0f
+    private var decalMode = false
+    private fun setMask(opaque: Boolean) {
+        if (L.mask >= 0) GLES20.glUniform4f(L.mask, if (maskOn && opaque) 1f else 0f, dynamicFlag, bakeFlag, 0f)
+    }
+    private fun setDynamic(on: Boolean) { dynamicFlag = if (on) 1f else 0f; setMask(true) }
+
+    /** The next plain lit draws glow with this linear colour; k = 0 switches it off. */
+    private fun setEmissive(r: Float, g: Float, b: Float, k: Float) {
+        currentGlow = (k * 0.5f).coerceIn(0f, 1f)
+        if (L.emissive >= 0) GLES20.glUniform4f(L.emissive, r, g, b, k)
+    }
+    private fun clearMaterial() {
+        if (L.mat >= 0) GLES20.glUniform4f(L.mat, 0f, 0f, 0f, 0f)
+        if (L.sss >= 0) GLES20.glUniform4f(L.sss, 0f, 0f, 0f, 0f)
+        setEmissive(0f, 0f, 0f, 0f)
+    }
+
+    /** Depth of everything that moves (and nearby landmarks) from the key light, in a box around the player. */
+    private fun renderShadowMap(track: Track, snap: WorldRenderSnapshot, me: RenderKartSnapshot, garageActive: Boolean, lp: com.example.game.LightingPreset) {
+        val res = shadowResFor(budget.tier)
+        val t = post.ensureShadow(res) ?: return
+        if (depthProgram.id == 0) depthProgram = LitProgram.depthOnly()
+        if (depthProgram.id == 0) return
+        var lx = lp.keyLightDir[0]; var ly = lp.keyLightDir[1]; var lz = lp.keyLightDir[2]
+        val ll = kotlin.math.sqrt(lx * lx + ly * ly + lz * lz); lx /= ll; ly /= ll; lz /= ll
+        // centre the box ahead of the camera, where the visible cars are
+        var fx0 = me.x - camera.posX; var fz0 = me.z - camera.posZ
+        val fl = hypot(fx0, fz0).coerceAtLeast(0.01f); fx0 /= fl; fz0 /= fl
+        val half = if (garageActive) 5f else if (budget.tier >= 2) 21f else 17f
+        val ahead = if (garageActive) 0f else half * 0.62f
+        var cx = me.x + fx0 * ahead; var cz = me.z + fz0 * ahead; val cy = me.y
+        Matrix.setLookAtM(lightView, 0, lx * 60f, ly * 60f, lz * 60f, 0f, 0f, 0f, 0f, 0f, 1f)
+        // snap to whole texels so shadow edges don't crawl as the box follows the car
+        val texel = 2f * half / res
+        val vx = lightView[0] * cx + lightView[4] * cy + lightView[8] * cz
+        val vy = lightView[1] * cx + lightView[5] * cy + lightView[9] * cz
+        val sx = kotlin.math.floor(vx / texel) * texel; val sy = kotlin.math.floor(vy / texel) * texel
+        val vz = lightView[2] * cx + lightView[6] * cy + lightView[10] * cz + lightView[14]
+        Matrix.orthoM(lightProj, 0, sx - half, sx + half, sy - half, sy + half, -vz - 70f, -vz + 70f)
+        System.arraycopy(vpMatrix, 0, savedVp, 0, 16)
+        Matrix.multiplyMM(vpMatrix, 0, lightProj, 0, lightView, 0)
+        Matrix.setIdentityM(tmpM, 0); Matrix.translateM(tmpM, 0, 0.5f, 0.5f, 0.5f); Matrix.scaleM(tmpM, 0, 0.5f, 0.5f, 0.5f)
+        Matrix.multiplyMM(shadowTexMatrix, 0, tmpM, 0, vpMatrix, 0)
+
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, t.fbo)
+        GLES20.glViewport(0, 0, res, res)
+        GLES20.glClear(GLES20.GL_DEPTH_BUFFER_BIT)
+        GLES20.glEnable(GLES20.GL_POLYGON_OFFSET_FILL); GLES20.glPolygonOffset(2f, 4f)
+        L = depthProgram
+        GLES20.glUseProgram(L.id)
+        inDepthPass = true
+        drawObjects(track, snap, me, garageActive, PASS_SHADOW)
+        inDepthPass = false
+        GLES20.glDisable(GLES20.GL_POLYGON_OFFSET_FILL)
+        System.arraycopy(savedVp, 0, vpMatrix, 0, 16)
+        shadowValid = true
+    }
+    private var inDepthPass = false
+
+    /** The scene mirrored in the desk plane, at a third of the resolution, for wet and polished ground. */
+    private fun renderMirror(track: Track, snap: WorldRenderSnapshot, me: RenderKartSnapshot?, garageActive: Boolean, lp: com.example.game.LightingPreset, backdropTexId: Int, fogRgb: FloatArray) {
+        val scale = if (budget.tier >= 3) 2 else 3
+        val t = post.ensureMirror(viewportWidth / scale, viewportHeight / scale) ?: return
+        System.arraycopy(vpMatrix, 0, savedVp, 0, 16)
+        Matrix.setIdentityM(tmpM, 0); tmpM[5] = -1f; tmpM[13] = 2f * MIRROR_Y
+        Matrix.multiplyMM(vpMatrix, 0, savedVp, 0, tmpM, 0)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, t.fbo)
+        GLES20.glViewport(0, 0, t.w, t.h)
+        GLES20.glClearColor(fogRgb[0], fogRgb[1], fogRgb[2], 1f)
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT or GLES20.GL_STENCIL_BUFFER_BIT)
+        val wasMask = maskOn; maskOn = false
+        GLES20.glEnable(GLES20.GL_BLEND); GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+        drawBackdropDome(backdropTexId, track)
+        useLit(fx and (Fx.EMISSIVE or Fx.AO), clip = true)
+        setupLit(track, me, garageActive, lp, backdropTexId, fogRgb)
+        if (L.clipY >= 0) GLES20.glUniform1f(L.clipY, MIRROR_Y - 0.02f)
+        drawObjects(track, snap, me, garageActive, PASS_MIRROR)
+        GLES30.glInvalidateFramebuffer(GLES20.GL_FRAMEBUFFER, 1, intArrayOf(GLES30.GL_DEPTH_STENCIL_ATTACHMENT), 0)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0); GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, t.tex)
+        GLES20.glGenerateMipmap(GLES20.GL_TEXTURE_2D)
+        maskOn = wasMask
+        System.arraycopy(savedVp, 0, vpMatrix, 0, 16)
+        mirrorValid = true
+    }
+
+    private fun finishFrame(snap: WorldRenderSnapshot, track: Track, me: RenderKartSnapshot?, lp: com.example.game.LightingPreset, garageActive: Boolean, dt: Float) {
+        val fr = frame
+        fr.fx = fx
+        val moving = fx and Fx.MOTION_BLUR != 0 && me != null && !garageActive && snap.phase == RacePhase.RACING
+        // only at high speed: nothing below ~92 % of top speed, full effect when boosting
+        fr.blur = if (moving) blurAmount(abs(me!!.speed)) else 0f
+        val needDepth = post.hasDepth && (fx and Fx.FOG != 0 || fr.blur > 0.01f)
+        post.endScene(needDepth)
+        Matrix.invertM(fr.invVp, 0, vpMatrix, 0)
+        if (!qaFreeze) { // velocity over one 60 Hz frame, whatever the real frame rate is
+            System.arraycopy(lastVp, 0, fr.prevVp, 0, 16)
+            blurDtScale = if (dt > 0f) ((1f / 60f) / dt).coerceIn(0.2f, 2.5f) else 1f
+            System.arraycopy(vpMatrix, 0, lastVp, 0, 16)
+        }
+        if (!lastVpValid) { System.arraycopy(vpMatrix, 0, fr.prevVp, 0, 16); lastVpValid = true }
+        fr.blur *= blurDtScale
+        fr.camX = camera.posX; fr.camY = camera.posY + camera.renderPosYOffset; fr.camZ = camera.posZ
+        val l = lp.keyLightDir; val ll = kotlin.math.sqrt(l[0] * l[0] + l[1] * l[1] + l[2] * l[2])
+        fr.lightX = l[0] / ll; fr.lightY = l[1] / ll; fr.lightZ = l[2] / ll
+        val lamp = track.placedProps.firstOrNull { it.isEmissiveLamp }
+        val air = AirFx.of(lp)
+        fr.lampK = if (lamp != null && !garageActive) air.lamp else 0f
+        if (lamp != null) { fr.lampX = lamp.x; fr.lampY = lamp.y + 24f; fr.lampZ = lamp.z }
+        for (i in 0..2) { fr.lampRgb[i] = lp.pointLightRgb[i]; fr.shaftRgb[i] = lp.keyLightRgb[i] }
+        fr.shaftK = if (garageActive) 0f else air.shafts
+        fr.time = snap.elapsedTimeSec; fr.noiseTex = noiseTexId
+        System.arraycopy(shadowTexMatrix, 0, fr.shadowMat, 0, 16); fr.shadowOn = shadowValid
+        if (me != null) {
+            val px = me.x; val py = me.y + 0.55f; val pz = me.z; val m = vpMatrix
+            val cw = m[3] * px + m[7] * py + m[11] * pz + m[15]
+            if (cw > 0.1f) {
+                fr.kx = (m[0] * px + m[4] * py + m[8] * pz + m[12]) / cw * 0.5f + 0.5f
+                fr.ky = (m[1] * px + m[5] * py + m[9] * pz + m[13]) / cw * 0.5f + 0.5f
+                fr.krx = projMatrix[0] * 1.75f / cw * 0.5f; fr.kry = projMatrix[5] * 1.35f / cw * 0.5f
             }
+        }
+        post.finish(fr)
+    }
+    private val lastVp = FloatArray(16); private var lastVpValid = false; private var blurDtScale = 1f
 
-            // 15. Update & Draw Pooled Unlit Particles (Sparks, Flames, Stall Smoke, Confetti, Dust)
-            particles.setBillboardBasis(viewMatrix[0], viewMatrix[4], viewMatrix[8], viewMatrix[1], viewMatrix[5], viewMatrix[9])
-            particles.emitForKarts(
-                dt = frameDt,
-                karts = snap.karts,
-                allowFullParticles = allowHighParticles,
-                celebrationConfettiActive = snap.celebrationConfettiActive,
-                focusKart = localKart
-            )
-            if (particles.activeVertexCount > 0) {
-                GLES20.glUseProgram(unlitProgram)
-                GLES20.glUniformMatrix4fv(unlitMvpLoc, 1, false, vpMatrix, 0)
-                GLES20.glUniform4f(unlitTintLoc, 1f, 1f, 1f, 1f)
+    /** Per-frame uniforms and textures for whichever lit variant is current. */
+    private fun setupLit(track: Track, localKart: RenderKartSnapshot?, garageActive: Boolean, lp: com.example.game.LightingPreset, backdropTexId: Int, fogRgb: FloatArray) {
+        GLES20.glUniform3f(L.skyAmbient, lp.skyAmbientRgb[0], lp.skyAmbientRgb[1], lp.skyAmbientRgb[2])
+        GLES20.glUniform3f(L.groundAmbient, lp.groundAmbientRgb[0], lp.groundAmbientRgb[1], lp.groundAmbientRgb[2])
+        GLES20.glUniform3f(L.keyLightDir, lp.keyLightDir[0], lp.keyLightDir[1], lp.keyLightDir[2])
+        GLES20.glUniform3f(L.keyLightColor, lp.keyLightRgb[0], lp.keyLightRgb[1], lp.keyLightRgb[2])
 
-                val stride = Meshes.UNLIT_STRIDE_BYTES
-                val buf = particles.vertexBuffer
-                buf.position(0)
-                GLES20.glEnableVertexAttribArray(unlitPosLoc)
-                GLES20.glVertexAttribPointer(unlitPosLoc, 3, GLES20.GL_FLOAT, false, stride, buf)
+        val lampProp = track.placedProps.firstOrNull { it.isEmissiveLamp }
+        val ptX = if (garageActive && localKart != null) localKart.x - 4f else (lampProp?.x ?: -80f)
+        val ptY = if (garageActive && localKart != null) localKart.y + 8f else ((lampProp?.y ?: 0f) + 32f)
+        val ptZ = if (garageActive && localKart != null) localKart.z + 4f else (lampProp?.z ?: 0f)
+        GLES20.glUniform3f(L.pointLightPos, ptX, ptY, ptZ)
+        GLES20.glUniform3f(L.pointLightColor, lp.pointLightRgb[0], lp.pointLightRgb[1], lp.pointLightRgb[2])
+        GLES20.glUniform3f(L.fogColor, fogRgb[0], fogRgb[1], fogRgb[2])
+        GLES20.glUniform3f(L.camPos, camera.posX, camera.posY, camera.posZ)
 
-                buf.position(3)
-                GLES20.glEnableVertexAttribArray(unlitColorLoc)
-                GLES20.glVertexAttribPointer(unlitColorLoc, 4, GLES20.GL_FLOAT, false, stride, buf)
+        // Bind environment equirectangular texture to unit 1, flat normal to unit 2
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, backdropTexId)
+        GLES20.glUniform1i(L.envEquirectTex, 1)
 
-                GLES20.glDepthMask(false) // translucent puffs must not punch holes in each other
-                GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, particles.activeVertexCount)
-                GLES20.glDepthMask(true)
-                GLES20.glDisableVertexAttribArray(unlitColorLoc)
-                GLES20.glDisableVertexAttribArray(unlitPosLoc)
-            }
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE2)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, assetRepo.getFlatNormalTexture())
+        GLES20.glUniform1i(L.normalTex, 2)
+
+        bindUnit(3, noiseTexId, L.noiseTex)
+        val bakeOn = !garageActive && fx and (Fx.AO or Fx.SHADOW) != 0
+        if (L.bakeTex >= 0) {
+            bindUnit(5, if (bakeOn) assetRepo.getDataTexture(GroundBake.assetPath(track), repeatWrap = false) else assetRepo.getWhiteTexture(), L.bakeTex)
+            GLES20.glUniform4f(L.bakeRect, 0.5f / track.deskHalfExtentX, 0.5f / track.deskHalfExtentZ, 0f, 0f)
+        }
+        bakeFlag = if (bakeOn) 1f else 0f
+        bindUnit(4, assetRepo.getWhiteTexture(), L.roughTex)
+        if (L.shadowTex >= 0) {
+            bindUnit(6, post.ensureShadow(shadowResFor(budget.tier))?.depthTex ?: 0, L.shadowTex)
+            GLES20.glUniformMatrix4fv(L.shadowMat, 1, false, shadowTexMatrix, 0)
+            GLES20.glUniform4f(L.shadowParams, 1f / shadowResFor(budget.tier), 0.05f, if (shadowValid) 1f else 0f, 0f)
+        }
+        if (L.planarParams >= 0) {
+            if (mirrorValid) bindUnit(7, post.mirror!!.tex, L.planarTex) else bindUnit(7, assetRepo.getWhiteTexture(), L.planarTex)
+            GLES20.glUniform4f(L.planarParams, 1f / viewportWidth, 1f / viewportHeight, if (mirrorValid) 1f else 0f, post.mirrorMips.toFloat())
+        }
+        if (L.envTint >= 0) { val t = backdropTint(track); GLES20.glUniform3f(L.envTint, t[0] * t[0], t[1] * t[1], t[2] * t[2]) }
+        if (L.aoScale >= 0) GLES20.glUniform1f(L.aoScale, if (fx and Fx.AO != 0) 1f else 0f)
+        dynamicFlag = 0f; setMask(true)
+        clearMaterial()
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glUniform1i(L.baseColorTex, 0)
+        if (L.ground >= 0) GLES20.glUniform4f(L.ground, 0f, 0f, 0f, 0f)
+        if (L.mat >= 0) GLES20.glUniform4f(L.mat, 0f, 0f, 0f, 0f)
+
+        if (L.paintMask >= 0) {
+            GLES20.glDisableVertexAttribArray(L.paintMask)
+            GLES20.glVertexAttrib1f(L.paintMask, 0f)
+        }
+        if (L.tangent >= 0) {
+            GLES20.glDisableVertexAttribArray(L.tangent)
+            GLES20.glVertexAttrib3f(L.tangent, 1f, 0f, 0f)
         }
     }
 
@@ -924,6 +1181,7 @@ class GameRenderer(
         GLES20.glPolygonOffset(-1f, -2f)
         GLES20.glDepthMask(false)
 
+        decalMode = true
         // 1. Start Grid Slot Boxes (`textures/decals/grid_box.png`)
         val gridBoxTexId = assetRepo.getTextureId("textures/decals/grid_box.png", repeatWrap = false)
         for (slot in track.startGrid) {
@@ -998,6 +1256,7 @@ class GameRenderer(
             }
         }
 
+        decalMode = false
         // 3. Emit & Render Drift Skid Marks (`textures/decals/skid_mark.png`, 2000-quad ring buffer, 20 s fade)
         val nowSec = snap.elapsedTimeSec
         // v7.3: continuous tyre trails — each mark is a segment from the wheel's previous position
@@ -1063,6 +1322,7 @@ class GameRenderer(
                 verts += 6
             }
             if (verts > 0) {
+                blendUnlit(0f)
                 GLES20.glUseProgram(unlitProgram)
                 GLES20.glUniformMatrix4fv(unlitMvpLoc, 1, false, vpMatrix, 0)
                 GLES20.glUniform4f(unlitTintLoc, 1f, 1f, 1f, 1f)
@@ -1076,12 +1336,21 @@ class GameRenderer(
                 GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, verts)
                 GLES20.glDisableVertexAttribArray(unlitColorLoc)
                 GLES20.glDisableVertexAttribArray(unlitPosLoc)
-                GLES20.glUseProgram(litProgram)
+                GLES20.glUseProgram(L.id)
             }
         }
 
         GLES20.glDepthMask(true)
         GLES20.glDisable(GLES20.GL_POLYGON_OFFSET_FILL)
+    }
+
+    private fun backdropTint(track: Track): FloatArray = when {
+        isGarageStageActive -> floatArrayOf(0.88f, 0.90f, 0.96f)
+        track.lightingPreset == com.example.game.LightingPreset.NIGHT_RGB -> floatArrayOf(0.55f, 0.62f, 0.85f)
+        track.lightingPreset == com.example.game.LightingPreset.MIDNIGHT_CITY -> floatArrayOf(0.52f, 0.58f, 0.78f)
+        track.lightingPreset == com.example.game.LightingPreset.DUSK_LAMP ||
+            track.lightingPreset == com.example.game.LightingPreset.LIBRARY_WARM -> floatArrayOf(0.95f, 0.86f, 0.76f)
+        else -> floatArrayOf(1.0f, 1.0f, 1.0f)
     }
 
     private fun drawBackdropDome(texId: Int, track: Track) {
@@ -1101,27 +1370,15 @@ class GameRenderer(
             GLES20.glUniform1f(backdropIsSrgbLoc, if (assetRepo.isTextureHardwareSrgb(texId)) 1f else 0f)
         }
 
-        val tint = when {
-            isGarageStageActive -> floatArrayOf(0.88f, 0.90f, 0.96f)
-            track.lightingPreset == com.example.game.LightingPreset.NIGHT_RGB -> floatArrayOf(0.55f, 0.62f, 0.85f)
-            track.lightingPreset == com.example.game.LightingPreset.MIDNIGHT_CITY -> floatArrayOf(0.52f, 0.58f, 0.78f)
-            track.lightingPreset == com.example.game.LightingPreset.DUSK_LAMP ||
-                track.lightingPreset == com.example.game.LightingPreset.LIBRARY_WARM -> floatArrayOf(0.95f, 0.86f, 0.76f)
-            else -> floatArrayOf(1.0f, 1.0f, 1.0f)
-        }
+        val tint = backdropTint(track)
+        if (backdropAlphaLoc >= 0) GLES20.glUniform1f(backdropAlphaLoc, if (maskOn) 0f else 1f)
         GLES20.glUniform3f(backdropTintLoc, tint[0], tint[1], tint[2])
 
-        val buf = backdropSphere.buffer
-        val stride = Meshes.BACKDROP_STRIDE_BYTES
-        buf.position(0)
-        GLES20.glEnableVertexAttribArray(backdropPosLoc)
-        GLES20.glVertexAttribPointer(backdropPosLoc, 3, GLES20.GL_FLOAT, false, stride, buf)
-
-        buf.position(3)
-        GLES20.glEnableVertexAttribArray(backdropTexCoordLoc)
-        GLES20.glVertexAttribPointer(backdropTexCoordLoc, 2, GLES20.GL_FLOAT, false, stride, buf)
-
+        backdropSphere.vbo.bind()
+        attr(backdropPosLoc, 3, Meshes.BACKDROP_STRIDE_BYTES, 0)
+        attr(backdropTexCoordLoc, 2, Meshes.BACKDROP_STRIDE_BYTES, 3)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, backdropSphere.vertexCount)
+        GpuBuffer.unbind()
         GLES20.glDisableVertexAttribArray(backdropPosLoc)
         GLES20.glDisableVertexAttribArray(backdropTexCoordLoc)
         GLES20.glDepthMask(true)
@@ -1155,15 +1412,9 @@ class GameRenderer(
         GLES20.glUseProgram(unlitProgram)
         GLES20.glDepthMask(false)
 
-        val buf = contactShadowDisc.buffer
-        val stride = Meshes.UNLIT_STRIDE_BYTES
-        buf.position(0)
-        GLES20.glEnableVertexAttribArray(unlitPosLoc)
-        GLES20.glVertexAttribPointer(unlitPosLoc, 3, GLES20.GL_FLOAT, false, stride, buf)
-
-        buf.position(3)
-        GLES20.glEnableVertexAttribArray(unlitColorLoc)
-        GLES20.glVertexAttribPointer(unlitColorLoc, 4, GLES20.GL_FLOAT, false, stride, buf)
+        contactShadowDisc.vbo.bind()
+        attr(unlitPosLoc, 3, Meshes.UNLIT_STRIDE_BYTES, 0)
+        attr(unlitColorLoc, 4, Meshes.UNLIT_STRIDE_BYTES, 3)
 
         fun drawDisc(x: Float, y: Float, z: Float, sx: Float, sz: Float, yawDeg: Float, alphaScale: Float) {
             Matrix.setIdentityM(modelMatrix, 0)
@@ -1179,6 +1430,7 @@ class GameRenderer(
         if (!garageActive) {
             // Contact AO under placed landmarks (0.6 u halo + prop radius, Part D9)
             for (p in track.placedProps) {
+                if (fx and Fx.AO != 0) break // baked into the ground map
                 if (p.isPylon) continue
                 val dx = p.x - camera.posX
                 val dz = p.z - camera.posZ
@@ -1206,7 +1458,7 @@ class GameRenderer(
             val heightAboveRoad = (k.y - groundY).coerceAtLeast(0f)
             val fade = (1f - heightAboveRoad * 0.14f).coerceIn(0.25f, 1f)
             val shrink = (1f - heightAboveRoad * 0.06f).coerceIn(0.65f, 1f)
-            val alpha = if (k.isGhostMode) 0.30f * fade else 0.62f * fade
+            val alpha = (if (k.isGhostMode) 0.30f else if (fx and Fx.SHADOW != 0) 0.80f else 0.62f) * fade
             drawDisc(
                 x = k.x,
                 y = groundY + 0.055f,
@@ -1239,6 +1491,7 @@ class GameRenderer(
             lx *= (1f - t * 0.5f); lz *= (1f - t * 0.5f); ly = 0.55f
         }
         for (k in snap.karts) {
+            if (fx and Fx.SHADOW != 0) break // the shadow map does this, softly
             if (!budget.planarShadows && !garageActive) break
             if (garageActive && k.slotIndex != snap.localSlotIndex) continue
             if (k.bodyType.isDrm2 || k.isInvulnerableFlashing) continue
@@ -1264,10 +1517,8 @@ class GameRenderer(
                 Matrix.multiplyMM(shadowModelMatrix, 0, shadowMatrix, 0, partMatrix, 0)
                 Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, shadowModelMatrix, 0)
                 GLES20.glUniformMatrix4fv(unlitMvpLoc, 1, false, mvpMatrix, 0)
-                val b = part.buffer
-                b.position(0)
-                GLES20.glEnableVertexAttribArray(unlitPosLoc)
-                GLES20.glVertexAttribPointer(unlitPosLoc, 3, GLES20.GL_FLOAT, false, DrmModelLoader.DRM_STRIDE_BYTES, b)
+                part.vbo.bind()
+                attr(unlitPosLoc, 3, DrmModelLoader.DRM_STRIDE_BYTES, 0)
                 GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, part.vertexCount)
             }
         }
@@ -1275,8 +1526,7 @@ class GameRenderer(
         if (hasStencil) GLES20.glDisable(GLES20.GL_STENCIL_TEST)
         GLES20.glDepthMask(true)
         GLES20.glDisableVertexAttribArray(unlitPosLoc)
-
-        GLES20.glDepthMask(true)
+        GpuBuffer.unbind()
     }
 
     private fun drawStartFinishGantry(s0: SplineSample, roadWidth: Float, countdownLightsLit: Int) {
@@ -1322,6 +1572,7 @@ class GameRenderer(
                 isRedLit -> Triple(1.0f, 0.15f, 0.22f)
                 else -> Triple(0.25f, 0.28f, 0.32f)
             }
+            if (isGreen || isRedLit) setEmissive(lr * lr, lg * lg, lb * lb, 2.2f)
             drawLitMesh(
                 unitSphere, whiteTex,
                 x = lx, y = s0.pos.y + 4.9f, z = lz,
@@ -1331,6 +1582,7 @@ class GameRenderer(
             )
         }
 
+        setEmissive(0f, 0f, 0f, 0f)
         val drmFlag = assetRepo.getDrm1Model("models/flag.drm")
         if (drmFlag != null) {
             drawDrm1ModelSimple(drmFlag, leftX, s0.pos.y + 6.0f, leftZ, sYawDeg, 2.2f, floatArrayOf(1f, 0.8f, 0.1f), 1f)
@@ -1484,6 +1736,8 @@ class GameRenderer(
                 )
                 GLES20.glEnable(GLES20.GL_POLYGON_OFFSET_FILL)
                 GLES20.glPolygonOffset(-1f, -2f)
+                decalMode = true
+                setEmissive(0.10f, 0.85f, 0.95f, 0.9f)
                 drawLitMeshRotated(
                     flatQuadXZ, boostChevronTex,
                     prop.x, prop.y + prop.sy + 0.02f, prop.z,
@@ -1492,6 +1746,8 @@ class GameRenderer(
                     1f, 1f, 1f, 0.98f,
                     roughness = 0.20f
                 )
+                decalMode = false
+                setEmissive(0f, 0f, 0f, 0f)
                 GLES20.glDisable(GLES20.GL_POLYGON_OFFSET_FILL)
             }
             PropKind.PENNANT_FLAG -> {
@@ -1765,9 +2021,9 @@ class GameRenderer(
         // the marble used to orbit its contact point — swinging down through the road and back up
         // every revolution ("marbles keep going in and out").
         val cy = if (spinAboutCenter) (model.aabbMeters[1] + model.aabbMeters[4]) * 0.5f else 0f
-        if (litTangentLoc >= 0) {
-            GLES20.glDisableVertexAttribArray(litTangentLoc)
-            GLES20.glVertexAttrib3f(litTangentLoc, 1f, 0f, 0f)
+        if (L.tangent >= 0) {
+            GLES20.glDisableVertexAttribArray(L.tangent)
+            GLES20.glVertexAttrib3f(L.tangent, 1f, 0f, 0f)
         }
         for (part in model.parts) {
             Matrix.setIdentityM(partMatrix, 0)
@@ -1780,8 +2036,8 @@ class GameRenderer(
             Matrix.translateM(partMatrix, 0, part.pivotX, part.pivotY, part.pivotZ)
 
             Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, partMatrix, 0)
-            GLES20.glUniformMatrix4fv(litMvpLoc, 1, false, mvpMatrix, 0)
-            GLES20.glUniformMatrix4fv(litModelLoc, 1, false, partMatrix, 0)
+            GLES20.glUniformMatrix4fv(L.mvp, 1, false, mvpMatrix, 0)
+            GLES20.glUniformMatrix4fv(L.model, 1, false, partMatrix, 0)
 
             val texId = if (part.texPath.isNotEmpty()) {
                 assetRepo.getTextureId(part.texPath, repeatWrap = true)
@@ -1792,55 +2048,46 @@ class GameRenderer(
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texId)
 
             val bcf = part.baseColorFactor
-            GLES20.glUniform4f(litBaseColorFactorLoc, bcf[0], bcf[1], bcf[2], bcf[3] * forceAlpha)
-            GLES20.glUniform3f(litPaintColorLoc, 1f, 1f, 1f)
-            GLES20.glUniform4f(litTintLoc, 1f, 1f, 1f, 1f)
+            GLES20.glUniform4f(L.baseColorFactor, bcf[0], bcf[1], bcf[2], bcf[3] * forceAlpha)
+            GLES20.glUniform3f(L.paintColor, 1f, 1f, 1f)
+            GLES20.glUniform4f(L.tint, 1f, 1f, 1f, 1f)
 
             val alphaCutoff = if (part.alphaMode == 1) 0.5f else 0.0f
-            val m = if (overrideMetallic >= 0f) overrideMetallic else part.metallic
-            val r = if (overrideRoughness >= 0f) overrideRoughness else part.roughness
-            GLES20.glUniform4f(litMaterialParamsLoc, m, r, alphaCutoff, hueShiftRad)
-            if (litNormalParamsLoc >= 0) {
+            val pm = PropMaterial.of(model, part)
+            val real = fx and Fx.ROUGH != 0
+            val m = if (overrideMetallic >= 0f) overrideMetallic else if (real && pm.metallic >= 0f) pm.metallic else part.metallic
+            val r = if (overrideRoughness >= 0f) overrideRoughness else if (real && pm.roughness >= 0f) pm.roughness else part.roughness
+            GLES20.glUniform4f(L.materialParams, m, r, alphaCutoff, hueShiftRad)
+            if (L.mat >= 0) GLES20.glUniform4f(L.mat, pm.sss, pm.emissive, if (part.texPath.isEmpty()) 0f else pm.bump, pm.coat)
+            if (L.sss >= 0) GLES20.glUniform4f(L.sss, pm.sssR, pm.sssG, pm.sssB, if (part.texPath.isEmpty()) 0f else pm.roughVar)
+            setEmissive(pm.emR, pm.emG, pm.emB, pm.emissive * glowScale)
+            setBlend(if (part.alphaMode == 2) 0.5f else bcf[3] * forceAlpha)
+            if (L.normalParams >= 0) {
                 val texSrgb = if (assetRepo.isTextureHardwareSrgb(texId)) 1f else 0f
-                GLES20.glUniform4f(litNormalParamsLoc, 0f, texSrgb, currentEnvIsSrgb, if (budget.liteShading) 1f else 0f)
+                GLES20.glUniform4f(L.normalParams, 0f, texSrgb, currentEnvIsSrgb, if (budget.liteShading) 1f else 0f)
             }
 
-            val vBuf = part.vertexBuffer
+            part.vbo.bind()
             val stride = Drm2Loader.DRM2_STRIDE_BYTES
+            attr(L.pos, 3, stride, 0)
+            attr(L.norm, 3, stride, 3)
+            attr(L.texCoord, 2, stride, 6)
+            attr(L.vertColor, 3, stride, 8)
+            attr(L.paintMask, 1, stride, 11)
+            aoAttr(part.aoVbo)
 
-            vBuf.position(0)
-            GLES20.glEnableVertexAttribArray(litPosLoc)
-            GLES20.glVertexAttribPointer(litPosLoc, 3, GLES20.GL_FLOAT, false, stride, vBuf)
-
-            vBuf.position(3)
-            GLES20.glEnableVertexAttribArray(litNormLoc)
-            GLES20.glVertexAttribPointer(litNormLoc, 3, GLES20.GL_FLOAT, false, stride, vBuf)
-
-            if (litTexCoordLoc >= 0) {
-                vBuf.position(6)
-                GLES20.glEnableVertexAttribArray(litTexCoordLoc)
-                GLES20.glVertexAttribPointer(litTexCoordLoc, 2, GLES20.GL_FLOAT, false, stride, vBuf)
-            }
-
-            vBuf.position(8)
-            GLES20.glEnableVertexAttribArray(litVertColorLoc)
-            GLES20.glVertexAttribPointer(litVertColorLoc, 3, GLES20.GL_FLOAT, false, stride, vBuf)
-
-            if (litPaintMaskLoc >= 0) {
-                vBuf.position(11)
-                GLES20.glEnableVertexAttribArray(litPaintMaskLoc)
-                GLES20.glVertexAttribPointer(litPaintMaskLoc, 1, GLES20.GL_FLOAT, false, stride, vBuf)
-            }
-
-            val iBuf = if (useLod) part.lodIndexBuffer else part.indexBuffer
+            (if (useLod) part.lodIbo else part.ibo).bind()
             val iCount = if (useLod) part.lodIndexCount else part.indexCount
-            iBuf.position(0)
-            GLES20.glDrawElements(GLES20.GL_TRIANGLES, iCount, GLES20.GL_UNSIGNED_SHORT, iBuf)
+            GLES20.glDrawElements(GLES20.GL_TRIANGLES, iCount, GLES20.GL_UNSIGNED_SHORT, 0)
         }
+        GpuBuffer.unbind()
+        if (L.mat >= 0) GLES20.glUniform4f(L.mat, 0f, 0f, 0f, 0f)
+        if (L.sss >= 0) GLES20.glUniform4f(L.sss, 0f, 0f, 0f, 0f)
+        setEmissive(0f, 0f, 0f, 0f)
 
-        if (litPaintMaskLoc >= 0) {
-            GLES20.glDisableVertexAttribArray(litPaintMaskLoc)
-            GLES20.glVertexAttrib1f(litPaintMaskLoc, 0f)
+        if (L.paintMask >= 0) {
+            GLES20.glDisableVertexAttribArray(L.paintMask)
+            GLES20.glVertexAttrib1f(L.paintMask, 0f)
         }
     }
 
@@ -1876,68 +2123,59 @@ class GameRenderer(
         paint: PaintSpec? = null
     ) {
         if (paint != null) {
-            if (litPaintMatLoc >= 0) GLES20.glUniform3f(litPaintMatLoc, paint.metallic, paint.roughness, if (paint.pearl) 2f else 1f)
-            if (litLiveryLoc >= 0) GLES20.glUniform4f(litLiveryLoc, paint.liveryMode.toFloat(), paint.splitY, paint.stripeHalfW, paint.fadeInv)
-            if (litLiveryColorLoc >= 0) GLES20.glUniform3f(litLiveryColorLoc, paint.liveryRgb[0], paint.liveryRgb[1], paint.liveryRgb[2])
-            if (litPartOffsetLoc >= 0) GLES20.glUniform3f(litPartOffsetLoc, part.pivotX, part.pivotY, part.pivotZ)
+            if (L.paintMat >= 0) GLES20.glUniform3f(L.paintMat, paint.metallic, paint.roughness, if (paint.pearl) 2f else 1f)
+            if (L.livery >= 0) GLES20.glUniform4f(L.livery, paint.liveryMode.toFloat(), paint.splitY, paint.stripeHalfW, paint.fadeInv)
+            if (L.liveryColor >= 0) GLES20.glUniform3f(L.liveryColor, paint.liveryRgb[0], paint.liveryRgb[1], paint.liveryRgb[2])
+            if (L.partOffset >= 0) GLES20.glUniform3f(L.partOffset, part.pivotX, part.pivotY, part.pivotZ)
         }
         Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, matrix, 0)
-        GLES20.glUniformMatrix4fv(litMvpLoc, 1, false, mvpMatrix, 0)
-        GLES20.glUniformMatrix4fv(litModelLoc, 1, false, matrix, 0)
+        GLES20.glUniformMatrix4fv(L.mvp, 1, false, mvpMatrix, 0)
+        GLES20.glUniformMatrix4fv(L.model, 1, false, matrix, 0)
 
         val whiteTex = assetRepo.getWhiteTexture()
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, whiteTex)
 
-        GLES20.glUniform4f(litBaseColorFactorLoc, 1f, 1f, 1f, 1f)
-        GLES20.glUniform3f(litPaintColorLoc, paintR, paintG, paintB)
-        GLES20.glUniform4f(litTintLoc, 1f, 1f, 1f, alpha)
-        GLES20.glUniform4f(litMaterialParamsLoc, metallic, roughness, 0f, 0f)
-        if (litNormalParamsLoc >= 0) {
+        GLES20.glUniform4f(L.baseColorFactor, 1f, 1f, 1f, 1f)
+        GLES20.glUniform3f(L.paintColor, paintR, paintG, paintB)
+        GLES20.glUniform4f(L.tint, 1f, 1f, 1f, alpha)
+        GLES20.glUniform4f(L.materialParams, metallic, roughness, 0f, 0f)
+        if (L.normalParams >= 0) {
             val texSrgb = if (assetRepo.isTextureHardwareSrgb(whiteTex)) 1f else 0f
-            GLES20.glUniform4f(litNormalParamsLoc, 0f, texSrgb, currentEnvIsSrgb, if (budget.liteShading) 1f else 0f)
+            GLES20.glUniform4f(L.normalParams, 0f, texSrgb, currentEnvIsSrgb, if (budget.liteShading) 1f else 0f)
         }
 
-        val buf = part.buffer
+        part.vbo.bind()
         val stride = DrmModelLoader.DRM_STRIDE_BYTES
+        attr(L.pos, 3, stride, 0)
+        attr(L.norm, 3, stride, 3)
 
-        buf.position(0)
-        GLES20.glEnableVertexAttribArray(litPosLoc)
-        GLES20.glVertexAttribPointer(litPosLoc, 3, GLES20.GL_FLOAT, false, stride, buf)
-
-        buf.position(3)
-        GLES20.glEnableVertexAttribArray(litNormLoc)
-        GLES20.glVertexAttribPointer(litNormLoc, 3, GLES20.GL_FLOAT, false, stride, buf)
-
-        if (litTexCoordLoc >= 0) {
-            GLES20.glDisableVertexAttribArray(litTexCoordLoc)
-            GLES20.glVertexAttrib2f(litTexCoordLoc, 0f, 0f)
+        if (L.texCoord >= 0) {
+            GLES20.glDisableVertexAttribArray(L.texCoord)
+            GLES20.glVertexAttrib2f(L.texCoord, 0f, 0f)
         }
-        if (litTangentLoc >= 0) {
-            GLES20.glDisableVertexAttribArray(litTangentLoc)
-            GLES20.glVertexAttrib3f(litTangentLoc, 1f, 0f, 0f)
+        if (L.tangent >= 0) {
+            GLES20.glDisableVertexAttribArray(L.tangent)
+            GLES20.glVertexAttrib3f(L.tangent, 1f, 0f, 0f)
         }
 
-        buf.position(6)
-        GLES20.glEnableVertexAttribArray(litVertColorLoc)
-        GLES20.glVertexAttribPointer(litVertColorLoc, 3, GLES20.GL_FLOAT, false, stride, buf)
-
-        if (litPaintMaskLoc >= 0) {
-            buf.position(9)
-            GLES20.glEnableVertexAttribArray(litPaintMaskLoc)
-            GLES20.glVertexAttribPointer(litPaintMaskLoc, 1, GLES20.GL_FLOAT, false, stride, buf)
-        }
+        attr(L.vertColor, 3, stride, 6)
+        attr(L.paintMask, 1, stride, 9)
+        // wheels spin, so their baked light would spin with them: use a flat value instead
+        aoAttr(if (part.isWheel) null else part.aoVbo, if (part.isWheel) 0.62f else 1f)
+        setBlend(alpha)
 
         GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, part.vertexCount)
+        GpuBuffer.unbind()
 
-        if (litPaintMaskLoc >= 0) {
-            GLES20.glDisableVertexAttribArray(litPaintMaskLoc)
-            GLES20.glVertexAttrib1f(litPaintMaskLoc, 0f)
+        if (L.paintMask >= 0) {
+            GLES20.glDisableVertexAttribArray(L.paintMask)
+            GLES20.glVertexAttrib1f(L.paintMask, 0f)
         }
         if (paint != null) {
-            if (litPaintMatLoc >= 0) GLES20.glUniform3f(litPaintMatLoc, 0f, 0.5f, 0f)
-            if (litLiveryLoc >= 0) GLES20.glUniform4f(litLiveryLoc, 0f, 0f, 0f, 0f)
-            if (litPartOffsetLoc >= 0) GLES20.glUniform3f(litPartOffsetLoc, 0f, 0f, 0f)
+            if (L.paintMat >= 0) GLES20.glUniform3f(L.paintMat, 0f, 0.5f, 0f)
+            if (L.livery >= 0) GLES20.glUniform4f(L.livery, 0f, 0f, 0f, 0f)
+            if (L.partOffset >= 0) GLES20.glUniform3f(L.partOffset, 0f, 0f, 0f)
         }
     }
 
@@ -1985,6 +2223,47 @@ class GameRenderer(
         )
     }
 
+    private fun bindUnit(unit: Int, tex: Int, loc: Int) {
+        if (loc < 0) return
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0 + unit)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex)
+        GLES20.glUniform1i(loc, unit)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+    }
+
+    /** Kerbs are painted plastic: a flat mid roughness is right. */
+    private fun kerbRoughTex(): Int = assetRepo.getGreyTexture()
+
+    /** Marks the following lit draws as ground of [kind] (1 desk, 2 road, 3 kerb); 0 ends it. */
+    private fun setGround(kind: Int, texturePath: String = "", wet: Boolean = true) {
+        if (L.ground < 0) return
+        val s = SurfaceFx.of(texturePath)
+        if (kind == 0) GLES20.glUniform4f(L.ground, 0f, 0f, 0f, 0f)
+        else GLES20.glUniform4f(L.ground, kind.toFloat(), s.noise, s.tileBreak, if (!wet || kind == 3) 0f else if (kind == 2) s.wetRoad else s.wetDesk)
+        if (kind != 0 && L.roughTex >= 0) bindUnit(4, if (kind == 3) kerbRoughTex() else assetRepo.getDataTexture(texturePath.substringBeforeLast('.') + "_r.jpg", repeatWrap = true), L.roughTex)
+    }
+
+    /** Baked per-vertex AO (one byte), or a constant when the mesh has none. */
+    private fun aoAttr(vbo: GpuBuffer?, constant: Float = 1f) {
+        if (L.ao < 0) return
+        if (vbo != null) {
+            vbo.bind()
+            GLES20.glEnableVertexAttribArray(L.ao)
+            GLES20.glVertexAttribPointer(L.ao, 1, GLES20.GL_UNSIGNED_BYTE, true, 1, 0)
+        } else {
+            GLES20.glDisableVertexAttribArray(L.ao)
+            GLES20.glVertexAttrib1f(L.ao, constant)
+        }
+    }
+    private var glowScale = 1f
+
+    /** Attribute from the bound VBO, [floatOffset] floats into the vertex. */
+    private fun attr(loc: Int, size: Int, strideBytes: Int, floatOffset: Int) {
+        if (loc < 0) return
+        GLES20.glEnableVertexAttribArray(loc)
+        GLES20.glVertexAttribPointer(loc, size, GLES20.GL_FLOAT, false, strideBytes, floatOffset * 4)
+    }
+
     private fun drawLitMesh(
         mesh: GlMesh,
         texId: Int,
@@ -2029,8 +2308,8 @@ class GameRenderer(
         normalMapStrength: Float = 0f
     ) {
         Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, modelMatrix, 0)
-        GLES20.glUniformMatrix4fv(litMvpLoc, 1, false, mvpMatrix, 0)
-        GLES20.glUniformMatrix4fv(litModelLoc, 1, false, modelMatrix, 0)
+        GLES20.glUniformMatrix4fv(L.mvp, 1, false, mvpMatrix, 0)
+        GLES20.glUniformMatrix4fv(L.model, 1, false, modelMatrix, 0)
 
         if (normalMapStrength > 0.01f && normalTexId != 0) {
             GLES20.glActiveTexture(GLES20.GL_TEXTURE2)
@@ -2039,59 +2318,47 @@ class GameRenderer(
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texId)
 
-        GLES20.glUniform4f(litBaseColorFactorLoc, 1f, 1f, 1f, 1f)
-        GLES20.glUniform3f(litPaintColorLoc, 1f, 1f, 1f)
-        GLES20.glUniform4f(litTintLoc, r, g, b, a)
-        GLES20.glUniform4f(litMaterialParamsLoc, metallic, roughness, 0f, 0f)
-        if (litNormalParamsLoc >= 0) {
+        GLES20.glUniform4f(L.baseColorFactor, 1f, 1f, 1f, 1f)
+        GLES20.glUniform3f(L.paintColor, 1f, 1f, 1f)
+        GLES20.glUniform4f(L.tint, r, g, b, a)
+        GLES20.glUniform4f(L.materialParams, metallic, roughness, 0f, 0f)
+        if (L.normalParams >= 0) {
             val texSrgb = if (assetRepo.isTextureHardwareSrgb(texId)) 1f else 0f
             val effNormStr = if (normalTexId != 0) normalMapStrength else 0f
-            GLES20.glUniform4f(litNormalParamsLoc, effNormStr, texSrgb, currentEnvIsSrgb, if (budget.liteShading) 1f else 0f)
+            GLES20.glUniform4f(L.normalParams, effNormStr, texSrgb, currentEnvIsSrgb, if (budget.liteShading) 1f else 0f)
         }
 
-        val buf = mesh.buffer
+        aoAttr(null)
+        setBlend(a, decalMode)
+        mesh.vbo.bind()
         val stride = Meshes.LIT_STRIDE_BYTES
+        attr(L.pos, 3, stride, 0)
+        attr(L.norm, 3, stride, 3)
+        attr(L.texCoord, 2, stride, 6)
+        attr(L.vertColor, 3, stride, 8)
 
-        buf.position(0)
-        GLES20.glEnableVertexAttribArray(litPosLoc)
-        GLES20.glVertexAttribPointer(litPosLoc, 3, GLES20.GL_FLOAT, false, stride, buf)
-
-        buf.position(3)
-        GLES20.glEnableVertexAttribArray(litNormLoc)
-        GLES20.glVertexAttribPointer(litNormLoc, 3, GLES20.GL_FLOAT, false, stride, buf)
-
-        if (litTexCoordLoc >= 0) {
-            buf.position(6)
-            GLES20.glEnableVertexAttribArray(litTexCoordLoc)
-            GLES20.glVertexAttribPointer(litTexCoordLoc, 2, GLES20.GL_FLOAT, false, stride, buf)
+        if (L.paintMask >= 0) {
+            GLES20.glDisableVertexAttribArray(L.paintMask)
+            GLES20.glVertexAttrib1f(L.paintMask, 0f)
         }
 
-        buf.position(8)
-        GLES20.glEnableVertexAttribArray(litVertColorLoc)
-        GLES20.glVertexAttribPointer(litVertColorLoc, 3, GLES20.GL_FLOAT, false, stride, buf)
-
-        if (litPaintMaskLoc >= 0) {
-            GLES20.glDisableVertexAttribArray(litPaintMaskLoc)
-            GLES20.glVertexAttrib1f(litPaintMaskLoc, 0f)
-        }
-
-        if (litTangentLoc >= 0) {
-            val tanBuf = mesh.tangentBuffer
+        if (L.tangent >= 0) {
+            val tanBuf = mesh.tangentVbo
             if (tanBuf != null) {
-                tanBuf.position(0)
-                GLES20.glEnableVertexAttribArray(litTangentLoc)
-                GLES20.glVertexAttribPointer(litTangentLoc, 3, GLES20.GL_FLOAT, false, 3 * 4, tanBuf)
+                tanBuf.bind()
+                attr(L.tangent, 3, 3 * 4, 0)
             } else {
-                GLES20.glDisableVertexAttribArray(litTangentLoc)
-                GLES20.glVertexAttrib3f(litTangentLoc, 1f, 0f, 0f)
+                GLES20.glDisableVertexAttribArray(L.tangent)
+                GLES20.glVertexAttrib3f(L.tangent, 1f, 0f, 0f)
             }
         }
 
         GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, mesh.vertexCount)
+        GpuBuffer.unbind()
 
-        if (litTangentLoc >= 0 && mesh.tangentBuffer != null) {
-            GLES20.glDisableVertexAttribArray(litTangentLoc)
-            GLES20.glVertexAttrib3f(litTangentLoc, 1f, 0f, 0f)
+        if (L.tangent >= 0 && mesh.tangentBuffer != null) {
+            GLES20.glDisableVertexAttribArray(L.tangent)
+            GLES20.glVertexAttrib3f(L.tangent, 1f, 0f, 0f)
         }
     }
 }

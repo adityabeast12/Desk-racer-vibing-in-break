@@ -28,6 +28,8 @@ open class GLES20Base {
 }
 
 object GLES20 {
+    const val GL_CONSTANT_ALPHA = 0x8003
+    const val GL_FRAMEBUFFER_BINDING = 0x8CA6
     const val GL_DEPTH_BUFFER_BIT = 0x00000100
     const val GL_STENCIL_BUFFER_BIT = 0x00000400
     const val GL_COLOR_BUFFER_BIT = 0x00004000
@@ -209,6 +211,15 @@ object GLES20 {
         if (target == GL_TEXTURE_2D) bound2D[activeUnit] = texture
         platform.gles3.glBindTexture(target.convert(), texture.convert())
     }
+    fun glBlendColor(r: Float, g: Float, bl: Float, a: Float) = platform.gles3.glBlendColor(r, g, bl, a)
+    fun glBindRenderbuffer(target: Int, rb: Int) = platform.gles3.glBindRenderbuffer(target.convert(), rb.convert())
+    fun glCheckFramebufferStatus(target: Int): Int = platform.gles3.glCheckFramebufferStatus(target.convert()).toInt()
+    fun glFramebufferRenderbuffer(t: Int, a: Int, rt: Int, rb: Int) = platform.gles3.glFramebufferRenderbuffer(t.convert(), a.convert(), rt.convert(), rb.convert())
+    fun glFramebufferTexture2D(t: Int, a: Int, tt: Int, tex: Int, level: Int) = platform.gles3.glFramebufferTexture2D(t.convert(), a.convert(), tt.convert(), tex.convert(), level)
+    fun glGenFramebuffers(n: Int, ids: IntArray, offset: Int) { ids.usePinned { platform.gles3.glGenFramebuffers(n, it.addressOf(offset).reinterpret<UIntVar>()) } }
+    fun glGenRenderbuffers(n: Int, ids: IntArray, offset: Int) { ids.usePinned { platform.gles3.glGenRenderbuffers(n, it.addressOf(offset).reinterpret<UIntVar>()) } }
+    fun glDeleteFramebuffers(n: Int, ids: IntArray, offset: Int) { ids.usePinned { platform.gles3.glDeleteFramebuffers(n, it.addressOf(offset).reinterpret<UIntVar>()) } }
+    fun glDeleteRenderbuffers(n: Int, ids: IntArray, offset: Int) { ids.usePinned { platform.gles3.glDeleteRenderbuffers(n, it.addressOf(offset).reinterpret<UIntVar>()) } }
     fun glBlendFunc(s: Int, d: Int) = platform.gles3.glBlendFunc(s.convert(), d.convert())
     fun glBlendFuncSeparate(a: Int, b: Int, c: Int, d: Int) = platform.gles3.glBlendFuncSeparate(a.convert(), b.convert(), c.convert(), d.convert())
     fun glBlendEquation(mode: Int) = platform.gles3.glBlendEquation(mode.convert())
@@ -395,6 +406,21 @@ object GLES30 {
     const val GL_DEPTH_COMPONENT24 = 0x81A6
     const val GL_TEXTURE_MAX_LEVEL = 0x813D
     const val GL_TEXTURE_3D = 0x806F
+    const val GL_DEPTH24_STENCIL8 = 0x88F0
+    const val GL_DEPTH_STENCIL = 0x84F9
+    const val GL_UNSIGNED_INT_24_8 = 0x84FA
+    const val GL_DEPTH_STENCIL_ATTACHMENT = 0x821A
+    const val GL_READ_FRAMEBUFFER = 0x8CA8
+    const val GL_DRAW_FRAMEBUFFER = 0x8CA9
+    const val GL_TEXTURE_COMPARE_MODE = 0x884C
+    const val GL_TEXTURE_COMPARE_FUNC = 0x884D
+    const val GL_COMPARE_REF_TO_TEXTURE = 0x884E
+    const val GL_MAX_SAMPLES = 0x8D57
+    fun glRenderbufferStorageMultisample(t: Int, s: Int, f: Int, w: Int, h: Int) = platform.gles3.glRenderbufferStorageMultisample(t.convert(), s, f.convert(), w, h)
+    fun glBlitFramebuffer(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int, mask: Int, filter: Int) =
+        platform.gles3.glBlitFramebuffer(a, b, c, d, e, f, g, h, mask.convert(), filter.convert())
+    fun glDrawBuffers(n: Int, bufs: IntArray, offset: Int) { bufs.usePinned { platform.gles3.glDrawBuffers(n, it.addressOf(offset).reinterpret<UIntVar>()) } }
+    fun glInvalidateFramebuffer(t: Int, n: Int, atts: IntArray, offset: Int) { atts.usePinned { platform.gles3.glInvalidateFramebuffer(t.convert(), n, it.addressOf(offset).reinterpret<UIntVar>()) } }
 }
 
 @Suppress("unused")

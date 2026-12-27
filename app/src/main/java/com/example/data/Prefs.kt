@@ -108,7 +108,7 @@ data class UserProfileAndSettings(
     val buttonScale: Float get() = controlsScale
     val hudOpacity: Float get() = controlsOpacity
     val swapHands: Boolean get() = leftHandedMirror
-    val postFxEnabled: Boolean get() = fxaaEnabled && bloomEnabled
+    val postFxEnabled: Boolean get() = bloomEnabled
     val contactShadowsEnabled: Boolean get() = fxaaEnabled
     val showDebugHudZones: Boolean get() = showHudDebugZones
     val starterPackOwned: Boolean get() = "starter_pack" in ownedShopIds
@@ -242,8 +242,8 @@ class Prefs(private val context: Context) {
             graphicsQuality = GraphicsQuality.fromId(prefs.getInt("graphics_quality", 3)),
             autoGraphicsLevel = prefs.getInt("auto_gfx_level", -1),
             fpsMode = prefs.getInt("fps_mode", 0).coerceIn(0, 2),
-            fxaaEnabled = prefs.getBoolean("fxaa_enabled", true),
-            bloomEnabled = prefs.getBoolean("bloom_enabled", true),
+            fxaaEnabled = prefs.getBoolean("v8_shadows", true),
+            bloomEnabled = prefs.getBoolean("v8_postfx", true),
             tiltShiftDofEnabled = prefs.getBoolean("tilt_shift_dof", true),
             filmGrainEnabled = prefs.getBoolean("film_grain", true),
             reducedMotion = prefs.getBoolean("reduced_motion", false),
@@ -468,8 +468,8 @@ class Prefs(private val context: Context) {
         reducedMotion: Boolean = _state.value.reducedMotion
     ) {
         prefs.edit()
-            .putBoolean("fxaa_enabled", fxaa)
-            .putBoolean("bloom_enabled", bloom)
+            .putBoolean("v8_shadows", fxaa)
+            .putBoolean("v8_postfx", bloom)
             .putBoolean("tilt_shift_dof", tiltShiftDof)
             .putBoolean("film_grain", filmGrain)
             .putBoolean("reduced_motion", reducedMotion)
@@ -615,7 +615,7 @@ class Prefs(private val context: Context) {
     fun updateSwapHands(swap: Boolean) = updateControlsLayout(leftHanded = swap)
     fun updateButtonScale(scale: Float) = updateControlsLayout(scale = scale)
     fun updateHudOpacity(opacity: Float) = updateControlsLayout(opacity = opacity)
-    fun updatePostFxEnabled(enabled: Boolean) = updatePostEffects(fxaa = enabled, bloom = enabled)
+    fun updatePostFxEnabled(enabled: Boolean) = updatePostEffects(bloom = enabled)
     fun updateContactShadowsEnabled(enabled: Boolean) = updatePostEffects(fxaa = enabled)
     fun updateShowDebugHudZones(enabled: Boolean) = updateShowHudDebugZones(enabled)
 

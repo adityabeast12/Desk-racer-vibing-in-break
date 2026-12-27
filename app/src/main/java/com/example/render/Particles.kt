@@ -35,6 +35,7 @@ class Particles(private val maxParticles: Int = 480) {
         var gravity = 9.8f
         var grow = 0f      // >0: puff expands over its life (smoke); 0: shrinks (sparks)
         var drag = 0f
+        var glow = false
     }
 
     // v7: camera-facing billboards (quads used to be fixed in the world XY plane, so seen from
@@ -55,6 +56,9 @@ class Particles(private val maxParticles: Int = 480) {
         .order(ByteOrder.nativeOrder())
         .asFloatBuffer()
     var activeVertexCount: Int = 0
+        private set
+    /** Vertices from here on are glowing particles (flames, sparks); before it, smoke and dust. */
+    var glowStartVertex: Int = 0
         private set
 
     private val confettiColors = arrayOf(
@@ -101,7 +105,8 @@ class Particles(private val maxParticles: Int = 480) {
                         vz = (Random.nextFloat() - 0.5f) * 4.5f,
                         r = sr, g = sg, b = sb,
                         size = 0.24f,
-                        maxLife = 0.28f
+                        maxLife = 0.28f,
+                        glow = true
                     )
                 }
             }
@@ -160,7 +165,8 @@ class Particles(private val maxParticles: Int = 480) {
                         vz = -cos(kart.headingRad) * 6f + (Random.nextFloat() - 0.5f) * 2f,
                         r = 1.0f, g = 0.45f, b = 0.08f,
                         size = 0.32f,
-                        maxLife = 0.22f
+                        maxLife = 0.22f,
+                        glow = true
                     )
                 }
             }
@@ -207,7 +213,7 @@ class Particles(private val maxParticles: Int = 480) {
         vx: Float, vy: Float, vz: Float,
         r: Float, g: Float, b: Float,
         size: Float, maxLife: Float,
-        gravity: Float = 9.8f, grow: Float = 0f, drag: Float = 0f, alphaScale: Float = 0.95f
+        gravity: Float = 9.8f, grow: Float = 0f, drag: Float = 0f, alphaScale: Float = 0.95f, glow: Boolean = false
     ) {
         val p = pool[nextIndex]
         nextIndex = (nextIndex + 1) % maxParticles
@@ -216,6 +222,7 @@ class Particles(private val maxParticles: Int = 480) {
         p.vx = vx; p.vy = vy; p.vz = vz
         p.r = r; p.g = g; p.b = b; p.a = alphaScale
         p.gravity = gravity; p.grow = grow; p.drag = drag
+        p.glow = glow
         p.size = size
         p.life = maxLife
         p.maxLife = maxLife
@@ -225,8 +232,10 @@ class Particles(private val maxParticles: Int = 480) {
         var floatCursor = 0
         var vertCount = 0
 
+        for (pass in 0..1) {
+        if (pass == 1) glowStartVertex = vertCount
         for (p in pool) {
-            if (!p.active) continue
+            if (!p.active || p.glow != (pass == 1)) continue
             p.life -= dt
             if (p.life <= 0f) {
                 p.active = false
@@ -269,6 +278,7 @@ class Particles(private val maxParticles: Int = 480) {
             }
         }
 
+        }
         activeVertexCount = vertCount
         if (vertCount > 0) {
             vertexBuffer.position(0)

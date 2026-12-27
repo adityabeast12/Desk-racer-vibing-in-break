@@ -3,6 +3,7 @@ package com.example
 import com.example.render.DeviceProfiler
 import com.example.render.DeviceTier
 import com.example.render.PerfGovernor
+import com.example.render.RenderBudget
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -40,7 +41,7 @@ class PerfGovernorTest {
         val gov = PerfGovernor(startLevel = 2)
         val log = simulate(gov, 120f, { 3f + it * 0.8f }, 60f)
         println("GOV flagship: $log")
-        assertEquals(4, gov.level)
+        assertEquals(com.example.render.RenderBudget.MAX_LEVEL, gov.level)
         assertEquals(0f, gov.capHz)
     }
 
@@ -50,6 +51,19 @@ class PerfGovernorTest {
         simulate(gov, 60f, { 26f + it * 6f }, 60f)
         assertEquals(0, gov.level)
         assertEquals(30f, gov.capHz)
+    }
+
+    @Test
+    fun `a fixed preset trims to cheaper effects until it holds 60, and never switches an effect off`() {
+        val ultra = RenderBudget.of(RenderBudget.MAX_LEVEL)
+        val gov = PerfGovernor(RenderBudget.MAX_TRIM, RenderBudget.MAX_TRIM)
+        // untrimmed 21 ms, each trim step saves 2.5 ms: two steps are needed for 16.7 ms
+        simulate(gov, 60f, { 21f - (RenderBudget.MAX_TRIM - it) * 2.5f }, 60f)
+        val steps = RenderBudget.MAX_TRIM - gov.level
+        assertEquals(2, steps)
+        for (s in 0..RenderBudget.MAX_TRIM) assertEquals(ultra.fx, ultra.trimmed(s).fx)
+        assertTrue(ultra.trimmed(1).tier < ultra.tier)
+        assertEquals(RenderBudget.of(1).tier, RenderBudget.of(1).trimmed(5).tier)
     }
 
     @Test

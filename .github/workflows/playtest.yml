@@ -6,7 +6,7 @@ on:
         description: "Track ids to record (space separated)"
         default: "0"
   push:
-    branches: [v6-ui]
+    branches: [v6-ui, gfx-v8]
 permissions:
   contents: write
 jobs:

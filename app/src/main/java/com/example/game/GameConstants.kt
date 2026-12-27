@@ -411,10 +411,11 @@ enum class ControlSchemeType(val id: Int, val title: String, val description: St
 }
 
 enum class GraphicsQuality(val id: Int, val label: String, val fixedLevel: Int) {
-    AUTO(3, "Auto — adapts resolution & effects to keep the frame rate smooth", -1),
-    LOW(0, "Low — reduced resolution, no shadows or reflections", 1),
-    MEDIUM(1, "Medium — near-native resolution, car shadows", 3),
-    HIGH(2, "High — native resolution, all effects, 4x anti-aliasing", 4);
+    AUTO(3, "Auto — picks the best level your phone holds at 60 fps", -1),
+    LOW(0, "Low — reduced resolution, simple lighting, longest battery life", 1),
+    MEDIUM(1, "Medium — every effect in its cheap version", 3),
+    HIGH(2, "High — full resolution, soft shadows, mirror reflections, light shafts", 4),
+    ULTRA(4, "Ultra — sharpest shadows, reflections and light shafts. Runs hot", 5);
 
     companion object {
         val BATTERY_SAVER = LOW

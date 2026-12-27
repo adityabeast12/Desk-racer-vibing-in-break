@@ -14,6 +14,9 @@ class DrmPartMesh(
     val buffer: FloatBuffer,
     val vertexCount: Int
 ) {
+    /** v8: baked ambient occlusion, one byte per vertex (null = none shipped). */
+    var aoVbo: GpuBuffer? = null
+    val vbo = GpuBuffer(buffer)
     val isWheel: Boolean = name.startsWith("wheel")
     val isFrontSteered: Boolean = name == "wheel-front-right" || name == "wheel-front-left" || name == "wheel-front" || name == "fork"
 }
