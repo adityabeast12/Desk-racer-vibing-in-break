@@ -1,0 +1,26 @@
+12-27 08:24:53.035  2396  2712 I DRPERF  : gpu=Android Emulator OpenGL ES Translator (Google SwiftShader) stencil=8
+12-27 08:24:53.978  2396  2712 I DRPERF  : gpu=Android Emulator OpenGL ES Translator (Google SwiftShader) stencil=8
+12-27 08:25:45.770  1204  3112 I NnApiDriverManager: Registering application with GPU 'Android Emulator OpenGL ES Translator (Google SwiftShader)' by 'Google (Google Inc.)' [CONTEXT service_id=301 ]
+12-27 08:26:06.720  2396  2712 E DRPERF  : post fallback -> 1: depth copy came back empty
+12-27 08:26:07.426  1204  2793 I NnApiDriverManager: Registering application with GPU 'Android Emulator OpenGL ES Translator (Google SwiftShader)' by 'Google (Google Inc.)' [CONTEXT service_id=301 ]
+12-27 08:26:26.128  2396  2712 I DRPERF  : post 1280x576 tier=2 msaa=4 depth=false fallback=1 glError=0x0
+12-27 08:26:51.149  1204  5147 I NnApiDriverManager: Registering application with GPU 'Android Emulator OpenGL ES Translator (Google SwiftShader)' by 'Google (Google Inc.)' [CONTEXT service_id=301 ]
+12-27 08:26:52.172  5549  5566 I AndroidRuntime: VM exiting with result code 0, cleanup skipped.
+12-27 08:27:46.766  2396  2712 I DRPERF  : fps=30.0 worstMs=33.3
+12-27 08:28:03.875  6242  6262 I AndroidRuntime: VM exiting with result code 0, cleanup skipped.
+12-27 08:29:09.229  2396  2712 I DRPERF  : fps=30.0 worstMs=33.3
+12-27 08:30:06.720  6428  7200 I AndroidRuntime: VM exiting with result code 0, cleanup skipped.
+12-27 08:30:26.381  2396  2712 I DRPERF  : fps=30.0 worstMs=33.3
+12-27 08:30:51.922  7401  7467 I DRPERF  : gpu=Android Emulator OpenGL ES Translator (Google SwiftShader) stencil=8
+12-27 08:32:13.362  7401  7467 E DRPERF  : post fallback -> 1: depth copy came back empty
+12-27 08:32:26.151  7401  7467 I DRPERF  : post 1280x576 tier=3 msaa=4 depth=false fallback=1 glError=0x0
+12-27 08:33:45.459  7401  7467 I DRPERF  : fps=30.0 worstMs=33.3
+12-27 08:35:06.916  7401  7467 I DRPERF  : fps=30.0 worstMs=33.3
+12-27 08:36:24.797  7401  7467 I DRPERF  : fps=30.0 worstMs=33.3
+12-27 08:36:50.793  8810  8860 I DRPERF  : gpu=Android Emulator OpenGL ES Translator (Google SwiftShader) stencil=8
+12-27 08:37:07.782  8810  8860 I DRPERF  : fps=0.1 worstMs=100.0
+12-27 08:37:10.129  8810  8860 I DRPERF  : fps=0.4 worstMs=100.0
+12-27 08:37:12.132  8810  8860 I DRPERF  : fps=6.5 worstMs=100.0
+12-27 08:37:13.233  8810  8860 I DRPERF  : governor -> level=0 cap=0.0 (window fps=7.3)
+12-27 08:37:21.278  8810  8860 I DRPERF  : fps=1.0 worstMs=100.0
+12-27 08:37:23.515  8810  8860 I DRPERF  : fps=8.0 worstMs=100.0
